@@ -1,0 +1,35 @@
+{
+  "version": "1.0.9",
+  "builtAt": "2026-12-01T18:36:14.258Z",
+  "product": "Nexus-Юрист",
+  "files": [
+    {
+      "kind": "portable exe",
+      "folder": "release-portable-exe",
+      "file": "nexus-lawyer-1.0.9-portable.exe",
+      "bytes": 74851235,
+      "sha256": "36060af0bf66479ead3983c95cfed56b242f272cf8c83795729f8f6229e4afd2"
+    },
+    {
+      "kind": "portable zip",
+      "folder": "release-portable-zip",
+      "file": "nexus-lawyer-1.0.9-portable.zip",
+      "bytes": 111921467,
+      "sha256": "fbf549c339e7c2a5a9e437f41c5ba4663e47b64b436fc0b5d7e832d17a7fc3d0"
+    },
+    {
+      "kind": "установщик",
+      "folder": "release-installer",
+      "file": "nexus-lawyer-setup-1.0.9.exe",
+      "bytes": 82278063,
+      "sha256": "8e6d96fadbdb9a4ed318668ffb2430bbee64baab345ea01f331a0890fb1ea2b6"
+    },
+    {
+      "kind": "установщик",
+      "folder": "release-installer",
+      "file": "nexus-lawyer-setup-1.0.9.exe.blockmap",
+      "bytes": 85767,
+      "sha256": "edda5a88f87cc8837b7205f6616ffd15e7939722c734785a3b8b395dc36ca949"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-# Nexus-Юрист 1.0.8
+# Nexus-Юрист 1.0.9
 
 Правовой помощник Nexus × АутSquad. Удаление дел и вложений транзакционное, чат и вложения устойчивее к гонкам и сбоям.
 
@@ -23,14 +23,18 @@
 
 21 автотест (добавлены проверки относительных путей, лимитов и SSE без `text/event-stream`), `npx tsc --noEmit` и `npm run build`.
 
+## Сборка
+
+- 21 автотест, `tsc --noEmit`, сборка NSIS + portable без прав администратора.
+
 ## Файлы
 
 | Файл | Что это |
 |---|---|
-| `nexus-lawyer-setup-1.0.8.exe` | установщик NSIS, без прав администратора, автообновление |
-| `nexus-lawyer-setup-1.0.8.exe.blockmap` | блок-карта обновлений |
+| `nexus-lawyer-setup-1.0.9.exe` | установщик NSIS, без прав администратора, автообновление |
+| `nexus-lawyer-setup-1.0.9.exe.blockmap` | блок-карта обновлений |
 | `latest.yml` | метаданные обновления |
-| `nexus-lawyer-1.0.8-portable.exe` | портативный один файл |
-| `nexus-lawyer-1.0.8-portable.zip` | портативная папка в архиве |
+| `nexus-lawyer-1.0.9-portable.exe` | портативный один файл |
+| `nexus-lawyer-1.0.9-portable.zip` | портативная папка в архиве |
 
-Контрольные суммы — `versions/v1.0.8/manifest.json`.
+Контрольные суммы — `versions/v1.0.9/manifest.json`.
