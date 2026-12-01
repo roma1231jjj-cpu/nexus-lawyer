@@ -57,8 +57,11 @@ export default function App() {
   const [draft, setDraft] = useState('');
   const requestRef = useRef<string | null>(null);
   const generationRef = useRef(0);
-  const queuedRef = useRef<{ text: string; country: string }[]>([]);
+  const queuedRef = useRef<{ id: string; text: string; country: string }[]>([]);
+  const [queue, setQueue] = useState<{ id: string; text: string }[]>([]);
   const messagesRef = useRef<ChatMessage[]>([]);
+  const historyWarnedRef = useRef(false);
+  const historyErrorRef = useRef(false);
   const countryRef = useRef('ALL');
   const demoOn = Boolean(info?.shots);
 
@@ -114,10 +117,29 @@ export default function App() {
       setCases(list);
       setInfo(appInfo);
       setUpdate(status);
-      if (Array.isArray(history) && history.length) {
+      if (appInfo?.warnings?.length) {
+        const blocked = appInfo.warnings.filter((item) => item.blocked);
+        const recovered = appInfo.warnings.filter((item) => !item.blocked);
+        setToast(
+          blocked.length
+            ? t('app.dbBlocked', { files: blocked.map((item) => item.file).join(', ') })
+            : t('app.dbRecovered', { files: recovered.map((item) => item.backup ?? item.file).join(', ') })
+        );
+      }
+      const historyList = Array.isArray(history) ? history : (history?.messages ?? []);
+      if (!Array.isArray(history) && history && !historyWarnedRef.current) {
+        if (history.dropped > 0) {
+          historyWarnedRef.current = true;
+          setToast(t('chat.historyTrimmed', { n: history.dropped }));
+        } else if (history.truncated > 0) {
+          historyWarnedRef.current = true;
+          setToast(t('chat.historyTrimmedText'));
+        }
+      }
+      if (historyList.length) {
         // история на диске хранится без id — восстанавливаем ключи, иначе ломаются React и сохранение
         setMessages(
-          history.map((item) => ({
+          historyList.map((item) => ({
             id: uid(),
             role: item.role === 'assistant' ? 'assistant' : 'user',
             text: String(item.text ?? ''),
@@ -139,7 +161,11 @@ export default function App() {
   useEffect(() => {
     const offChunk = api.onChunk(({ requestId, delta }) => {
       if (requestRef.current !== requestId) return;
-      setMessages((prev) => prev.map((msg) => (msg.id === requestId ? { ...msg, text: msg.text + delta } : msg)));
+      // ref — источник истины для очереди: без него следующий вопрос видел
+      // устаревший текст, пока чанки шли только в состояние React
+      const next = messagesRef.current.map((msg) => (msg.id === requestId ? { ...msg, text: msg.text + delta } : msg));
+      messagesRef.current = next;
+      setMessages(next);
     });
     const offUpdate = api.onUpdate((status) => setUpdate(status));
     return () => {
@@ -170,7 +196,25 @@ export default function App() {
   useEffect(() => {
     if (!historyLoaded || !messages.length) return;
     const timer = setTimeout(() => {
-      api.saveChat?.(messages.filter((msg) => !msg.pending && !msg.id.startsWith('demo'))).catch(() => undefined);
+      api
+        .saveChat?.(messages.filter((msg) => !msg.pending && !msg.id.startsWith('demo')))
+        .then((result) => {
+          if (result && !historyWarnedRef.current) {
+            if (result.dropped > 0) {
+              historyWarnedRef.current = true;
+              setToast(t('chat.historyTrimmed', { n: result.dropped }));
+            } else if (result.truncated > 0) {
+              historyWarnedRef.current = true;
+              setToast(t('chat.historyTrimmedText'));
+            }
+          }
+        })
+        .catch(() => {
+          if (!historyErrorRef.current) {
+            historyErrorRef.current = true;
+            setToast(t('chat.historySaveFailed'));
+          }
+        });
     }, 800);
     return () => clearTimeout(timer);
   }, [historyLoaded, messages]);
@@ -189,51 +233,54 @@ export default function App() {
       const generation = generationRef.current + 1;
       generationRef.current = generation;
       requestRef.current = requestId;
-      const history = (historyOverride ?? messagesRef.current)
+      const base = historyOverride ?? messagesRef.current;
+      const history = base
         .filter((msg) => !msg.pending && !msg.id.startsWith('demo') && msg.text.trim())
         .slice(-8)
         .map((msg) => ({ role: msg.role, content: msg.text }));
 
-      setMessages((prev) => [...prev, { id: uid(), role: 'user', text }, { id: requestId, role: 'assistant', text: '', pending: true }]);
+      // ref обновляем синхронно: следующий вопрос из очереди не должен уйти
+      // без только что полученного ответа
+      const withUser = [...base, { id: uid(), role: 'user' as const, text }, { id: requestId, role: 'assistant' as const, text: '', pending: true }];
+      messagesRef.current = withUser;
+      setMessages(withUser);
       setBusy(true);
       setView('chat');
+
+      const finish = (update: (msg: ChatMessage) => ChatMessage) => {
+        const next = messagesRef.current.map((msg) => (msg.id === requestId ? update(msg) : msg));
+        messagesRef.current = next;
+        setMessages(next);
+      };
 
       try {
         const result = await api.chat({ requestId, messages: history, query: text, country: targetCountry });
         if (generationRef.current !== generation) return;
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === requestId
-              ? {
-                  ...msg,
-                  text: result.text || (result.cancelled ? t('chat.cancelled') : t('chat.emptyAnswer')),
-                  sources: result.sources,
-                  mode: result.mode,
-                  error: result.error,
-                  cancelled: result.cancelled,
-                  pending: false,
-                  country: targetCountry
-                }
-              : msg
-          )
-        );
+        finish((msg) => ({
+          ...msg,
+          text: result.text || (result.cancelled ? t('chat.cancelled') : t('chat.emptyAnswer')),
+          sources: result.sources,
+          mode: result.mode,
+          error: result.error,
+          cancelled: result.cancelled,
+          pending: false,
+          country: targetCountry
+        }));
       } catch (error) {
         if (generationRef.current !== generation) return;
         const detail = error instanceof Error ? error.message : String(error);
-        setMessages((prev) =>
-          prev.map((msg) => (msg.id === requestId ? { ...msg, mode: 'offline', error: detail, pending: false } : msg))
-        );
+        finish((msg) => ({ ...msg, mode: 'offline', error: detail, pending: false }));
       } finally {
         if (generationRef.current === generation) {
           requestRef.current = null;
-          setBusy(false);
           const next = queuedRef.current.shift();
+          setQueue(queuedRef.current.map((item) => ({ id: item.id, text: item.text })));
           if (next) {
-            // Даём React применить ответ в messagesRef, иначе следующий
-            // автоматический вопрос уйдёт без предыдущего ответа.
-            setTimeout(() => {
-              if (!requestRef.current) void runChat(next.text, next.country);
-            }, 60);
+            // очередь стартует сразу, без setTimeout: ответ уже лежит в
+            // messagesRef, а отложенный таймер мог потеряться при остановке
+            void runChat(next.text, next.country, messagesRef.current);
+          } else {
+            setBusy(false);
           }
         }
       }
@@ -245,12 +292,13 @@ export default function App() {
     (raw: string): boolean => {
       const text = raw.trim();
       if (!text) return false;
-      if (busy) {
+      if (requestRef.current) {
         if (queuedRef.current.length >= 10) {
           setToast(t('chat.queueFull'));
           return true;
         }
-        queuedRef.current.push({ text, country: countryRef.current });
+        queuedRef.current.push({ id: uid(), text, country: countryRef.current });
+        setQueue(queuedRef.current.map((item) => ({ id: item.id, text: item.text })));
         // очищаем поле сразу: иначе тот же вопрос остаётся в вводе и его
         // можно случайно отправить второй раз
         setDraft('');
@@ -261,24 +309,34 @@ export default function App() {
       void runChat(text, countryRef.current);
       return false;
     },
-    [busy, runChat, t]
+    [runChat, t]
   );
 
   const stop = useCallback(async () => {
     const current = requestRef.current;
     generationRef.current += 1;
-    if (current) {
-      await api.stop(current).catch(() => undefined);
-      setMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === current ? { ...msg, pending: false, cancelled: true, text: msg.text || t('chat.cancelled') } : msg
-        )
-      );
-      requestRef.current = null;
-    }
+    // снимаем блокировку сразу: иначе новое сообщение успевает попасть в
+    // очередь и теряется при её очистке в конце остановки
+    requestRef.current = null;
     queuedRef.current = [];
+    setQueue([]);
     setBusy(false);
+    if (current) {
+      // помечаем остановку сразу, не дожидаясь IPC: иначе новый вопрос мог
+      // стартовать раньше, чем старый ответ получит статус «остановлен»
+      const next = messagesRef.current.map((msg) =>
+        msg.id === current ? { ...msg, pending: false, cancelled: true, text: msg.text || t('chat.cancelled') } : msg
+      );
+      messagesRef.current = next;
+      setMessages(next);
+      await api.stop(current).catch(() => undefined);
+    }
   }, [t]);
+
+  const dropQueued = useCallback((id: string) => {
+    queuedRef.current = queuedRef.current.filter((item) => item.id !== id);
+    setQueue(queuedRef.current.map((item) => ({ id: item.id, text: item.text })));
+  }, []);
 
   const clearChat = useCallback(async () => {
     if (requestRef.current) {
@@ -289,19 +347,31 @@ export default function App() {
   }, [stop]);
 
   const changeCountry = useCallback(
-    async (code: string) => {
-      if (code === country) return;
-      const hadContext = messages.some((msg) => !msg.id.startsWith('demo') && !msg.pending);
+    async (code: string): Promise<boolean> => {
+      if (code === country) return true;
+      const hadContext = messages.some((msg) => !msg.id.startsWith('demo'));
+      if (hadContext && !window.confirm(t('chat.countryConfirm'))) return false;
+      const previous = country;
       setCountry(code);
       countryRef.current = code;
-      await saveSettings({ country: code }).catch(() => setToast(t('settings.saveFailed')));
+      try {
+        await saveSettings({ country: code });
+      } catch {
+        // не оставляем интерфейс с несохранённой страной
+        setCountry(previous);
+        countryRef.current = previous;
+        setToast(t('settings.saveFailed'));
+        return false;
+      }
       if (hadContext) {
         // не смешиваем правовые системы: контекст прошлой страны стираем
         if (requestRef.current) await stop();
         setMessages([]);
+        messagesRef.current = [];
         await api.clearChat?.().catch(() => undefined);
         setToast(t('chat.contextCleared'));
       }
+      return true;
     },
     [country, messages, saveSettings, stop, t]
   );
@@ -335,7 +405,9 @@ export default function App() {
             .map((source, i) => `[${i + 1}] (${source.country}) ${source.code}, ${source.number}. ${source.title}`)
             .join('\n')}`
         : '',
-      `\n${t('chat.mode')}: ${message.mode === 'offline' ? t('chat.modeOffline') : t('chat.modeAi')}${
+      `\n${t('chat.mode')}: ${
+        message.mode === 'offline' ? t('chat.modeOffline') : message.mode === 'ai' ? t('chat.modeAi') : t('chat.modeUnknown')
+      }${
         message.error ? ` (${message.error})` : ''
       }`,
       message.cancelled ? t('chat.cancelled') : '',
@@ -507,6 +579,8 @@ export default function App() {
               onOpenSettings={() => setView('settings')}
               countryName={countryName}
               model={settings.model}
+              queue={queue}
+              onDropQueued={dropQueued}
             />
           )}
           {view === 'laws' && (
@@ -524,7 +598,19 @@ export default function App() {
                   if (switched) {
                     if (articleCountry) setToast(t('laws.askOther'));
                     // Stop the other country's answer and drop its history before asking.
-                    await changeCountry(target);
+                    if (!(await changeCountry(target))) return;
+                  }
+                  // Не запускаем второй параллельный запрос поверх первого:
+                  // «Спросить ИИ» встаёт в ту же очередь, что и обычная отправка.
+                  if (requestRef.current) {
+                    if (queuedRef.current.length >= 10) {
+                      setToast(t('chat.queueFull'));
+                      return;
+                    }
+                    queuedRef.current.push({ id: uid(), text: question, country: target });
+                    setQueue(queuedRef.current.map((item) => ({ id: item.id, text: item.text })));
+                    setToast(t('chat.queued'));
+                    return;
                   }
                   await runChat(question, target, switched ? [] : undefined);
                 })();
@@ -547,7 +633,7 @@ export default function App() {
               settings={settings}
               countries={countries}
               onSave={saveSettings}
-              onCountry={async (code) => { await changeCountry(code); }}
+              onCountry={changeCountry}
               info={info}
               onTheme={(theme) => applyTheme(theme, true)}
               onLanguage={changeUiLanguage}

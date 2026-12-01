@@ -16,6 +16,8 @@ type Props = {
   onOpenSettings: () => void;
   countryName: string;
   model: string;
+  queue: { id: string; text: string }[];
+  onDropQueued: (id: string) => void;
 };
 
 const quickKeys = [
@@ -36,7 +38,9 @@ export default function ChatView({
   onSaveToCase,
   onOpenSettings,
   countryName,
-  model
+  model,
+  queue,
+  onDropQueued
 }: Props) {
   const t = useT();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -167,6 +171,21 @@ export default function ChatView({
       </div>
 
       <div className="composer">
+        {queue.length > 0 && (
+          <div className="hint-line" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 }}>
+            <span>{t('chat.queueTitle', { n: queue.length })}</span>
+            {queue.map((item) => (
+              <button
+                key={item.id}
+                className="mini-btn"
+                title={t('chat.queueDrop')}
+                onClick={() => onDropQueued(item.id)}
+              >
+                {item.text.length > 32 ? item.text.slice(0, 32) + '…' : item.text} ×
+              </button>
+            ))}
+          </div>
+        )}
         <div className="composer-box">
           <textarea
             ref={areaRef}

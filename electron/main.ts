@@ -121,25 +121,35 @@ type StoredChat = {
   country?: string;
 };
 
-function sanitizeChat(list: unknown): StoredChat[] {
-  if (!Array.isArray(list)) return [];
-  return list
+function sanitizeChat(list: unknown): { messages: StoredChat[]; dropped: number; truncated: number } {
+  const source = Array.isArray(list) ? list : [];
+  let truncated = 0;
+  const messages = source
     .filter((item) => item && (item.role === 'user' || item.role === 'assistant') && typeof item.text === 'string')
     .slice(-60)
     .map((item) => {
+      const text = String(item.text);
+      if (text.length > 8000) truncated++;
       const sources = Array.isArray(item.sources)
-        ? item.sources.slice(0, 12).map((source: Record<string, unknown>) => ({
-            id: String(source.id ?? '').slice(0, 80),
-            code: String(source.code ?? '').slice(0, 80),
-            number: String(source.number ?? '').slice(0, 40),
-            title: String(source.title ?? '').slice(0, 300),
-            country: String(source.country ?? '').slice(0, 8),
-            text: String(source.text ?? '').slice(0, 1200),
-          }))
+        ? item.sources
+            .filter((source: Record<string, unknown>) => Boolean(source) && typeof source === 'object')
+            .slice(0, 12)
+            .map((source: Record<string, unknown>) => {
+              const body = String(source.text ?? '');
+              if (body.length > 1200) truncated++;
+              return {
+                id: String(source.id ?? '').slice(0, 80),
+                code: String(source.code ?? '').slice(0, 80),
+                number: String(source.number ?? '').slice(0, 40),
+                title: String(source.title ?? '').slice(0, 300),
+                country: String(source.country ?? '').slice(0, 8),
+                text: body.slice(0, 1200)
+              };
+            })
         : undefined;
       return {
         role: item.role as 'user' | 'assistant',
-        text: String(item.text).slice(0, 8000),
+        text: text.slice(0, 8000),
         ...(sources && sources.length ? { sources } : {}),
         ...(item.mode === 'ai' || item.mode === 'offline' ? { mode: item.mode } : {}),
         ...(typeof item.error === 'string' && item.error ? { error: item.error.slice(0, 500) } : {}),
@@ -147,27 +157,44 @@ function sanitizeChat(list: unknown): StoredChat[] {
         ...(typeof item.country === 'string' && item.country ? { country: item.country.slice(0, 8) } : {}),
       };
     });
+  // Ограничения не должны срабатывать молча: вызывающая сторона показывает,
+  // сколько сообщений/фрагментов не поместилось в файл истории.
+  return { messages, dropped: Math.max(0, source.length - messages.length), truncated };
 }
 
 function registerIpc() {
-  ipcMain.handle('app:info', () => ({
-    version: app.getVersion(),
-    platform: process.platform,
-    userData: app.getPath('userData'),
-    packaged: app.isPackaged,
-    build: !app.isPackaged
-      ? 'dev'
-      : process.env.PORTABLE_EXECUTABLE_FILE
-        ? 'portable'
-        : process.execPath.includes('win-unpacked')
-          ? 'unpacked'
-          : 'installer',
-    shots: Boolean(shotsArg),
-    electron: process.versions.electron,
-    repo: REPO
-  }));
+  ipcMain.handle('app:info', () => {
+    // читаем все локальные базы до выдачи предупреждений: иначе повреждение
+    // cases.json/chat.json обнаруживалось уже после app:info и оставалось немым
+    try {
+      cases.list();
+      store.read('chat.json', []);
+    } catch {
+      /* ошибки чтения уже попали в store.takeIssues() */
+    }
+    return {
+      version: app.getVersion(),
+      platform: process.platform,
+      userData: app.getPath('userData'),
+      packaged: app.isPackaged,
+      build: !app.isPackaged
+        ? 'dev'
+        : process.env.PORTABLE_EXECUTABLE_FILE
+          ? 'portable'
+          : process.execPath.includes('win-unpacked')
+            ? 'unpacked'
+            : 'installer',
+      shots: Boolean(shotsArg),
+      electron: process.versions.electron,
+      repo: REPO,
+      // повреждённая база не должна выглядеть как пустая: показываем, что именно
+      // восстановлено и куда сохранена копия
+      warnings: store.takeIssues()
+    };
+  });
 
   ipcMain.handle('settings:get', () => store.getSettings());
+  ipcMain.handle('security:key', () => store.keyInfo());
   ipcMain.handle('settings:save', (_event, patch) => {
     const safe: Record<string, unknown> = { ...patch };
     if (typeof safe.country === 'string') {
@@ -234,10 +261,14 @@ function registerIpc() {
     return true;
   });
 
-  ipcMain.handle('chat:load', () => store.read<StoredChat[]>('chat.json', []));
+  ipcMain.handle('chat:load', () => {
+    const saved = store.read<StoredChat[]>('chat.json', []);
+    return sanitizeChat(saved);
+  });
   ipcMain.handle('chat:save', (_event, list: unknown) => {
-    store.write('chat.json', sanitizeChat(list));
-    return true;
+    const result = sanitizeChat(list);
+    store.write('chat.json', result.messages);
+    return { ok: true, dropped: result.dropped };
   });
   ipcMain.handle('chat:clear', () => {
     store.write('chat.json', []);
@@ -315,20 +346,33 @@ function registerIpc() {
   ipcMain.handle('cases:note', (_event, payload: { id: string; text: string }) =>
     cases.appendNote(payload?.id, String(payload?.text ?? ''))
   );
-  ipcMain.handle('cases:attach', async (_event, id: string) => {
+  ipcMain.handle('cases:pick', async () => {
+    const result = await dialog.showOpenDialog(win!, {
+      title: trNow('dialog.attachTitle'),
+      properties: ['openFile', 'multiSelections']
+    });
+    return { ok: true, canceled: result.canceled, paths: result.canceled ? [] : result.filePaths };
+  });
+  ipcMain.handle('cases:attach', async (_event, id: string, sources?: string[]) => {
     const item = cases.list().find((entry) => entry.id === id);
     if (!item) return { ok: false, error: 'not found', files: [] };
-    const result = await dialog.showOpenDialog(win!, { title: trNow('dialog.attachTitle'), properties: ['openFile', 'multiSelections'] });
-    if (result.canceled) return { ok: true, files: item.files, canceled: true };
-    return cases.attach(id, result.filePaths);
+    // Выбор файлов отделён от сохранения карточки: отмена диалога больше не
+    // фиксирует черновик. Старый вызов без sources оставлен для совместимости.
+    const paths = Array.isArray(sources)
+      ? sources.filter((path) => typeof path === 'string')
+      : (await dialog.showOpenDialog(win!, { title: trNow('dialog.attachTitle'), properties: ['openFile', 'multiSelections'] })).filePaths;
+    if (!paths.length) return { ok: true, files: item.files, canceled: true };
+    return cases.attach(id, paths);
   });
   ipcMain.handle('cases:removeFile', (_event, payload: { id: string; path: string }) => cases.removeFile(payload?.id, String(payload?.path ?? '')));
   ipcMain.handle('cases:openFile', async (_event, target: string) => {
-    const known = cases.list().some((item) => item.files.some((file) => file.path === target));
-    if (!known) return { ok: false, error: 'not attachment' };
-    if (!cases.inside(target)) return { ok: false, error: 'outside' };
-    if (!fs.existsSync(target)) return { ok: false, error: 'missing' };
-    const error = await shell.openPath(target);
+    const full = cases.resolve(String(target ?? ''));
+    const owner = cases.list().find((item) => item.files.some((file) => cases.resolve(file.path) === full));
+    if (!owner) return { ok: false, error: 'not attachment' };
+    // realpath не даёт открыть симлинк, ведущий за пределы папки дела
+    if (!cases.insideCase(owner.id, full)) return { ok: false, error: 'outside' };
+    if (!fs.existsSync(full)) return { ok: false, error: 'missing' };
+    const error = await shell.openPath(full);
     return { ok: !error, error: error || undefined };
   });
   ipcMain.handle('cases:reveal', async (_event, id: string) => {
@@ -341,9 +385,10 @@ function registerIpc() {
   ipcMain.handle('cases:openFolder', () => shell.openPath(app.getPath('userData')));
 
   ipcMain.handle('docs:templates', () => {
-    const answer = store.getSettings().answerLanguage || store.getSettings().language;
-    // шаблоны документов бывают только русские и английские: немецкий ответ не должен ронять экран
-    const lang = answer === 'en' ? 'en' : 'ru';
+    // язык шаблона — это язык интерфейса, а не язык ответов модели:
+    // иначе при русском UI и английских ответах бланк внезапно становился английским
+    const ui = store.getSettings().language;
+    const lang = ui === 'en' ? 'en' : 'ru';
     return getTemplates(lang, store.getSettings().country);
   });
   ipcMain.handle('docs:export', async (_event, payload: { name: string; text: string; format: 'txt' | 'md' | 'rtf' }) => {

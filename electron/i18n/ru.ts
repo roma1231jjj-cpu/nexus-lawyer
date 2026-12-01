@@ -44,6 +44,7 @@ export const ru = {
   'idle.noReleasesShort2': 'релизов на GitHub пока нет',
   'idle.downloadError': 'Ошибка загрузки',
   'idle.feed404': 'Сервер обновлений ответил 404: проверьте адрес фида',
+  'idle.github404': 'GitHub вернул 404: репозиторий или релиз обновлений не найден',
   'idle.networkError': 'Нет сети'
 };
 

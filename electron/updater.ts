@@ -61,12 +61,13 @@ export function createUpdater(send: (status: UpdateStatus) => void, feedUrl: () 
       return;
     }
     if (/404/i.test(raw)) {
-      // 404 собственного сервера обновлений — это сломанный фид, а не «релизов нет».
-      if (feedUrl()) {
-        push({ stage: 'error', percent: undefined, message: localize('idle.feed404') }, true);
-        return;
-      }
-      push({ stage: 'none', percent: undefined, message: localize('idle.noReleases') }, true);
+      // 404 — это сломанный фид или удалённый репозиторий, а не «релизов пока нет».
+      // Молчаливое «нет обновлений» скрывало от пользователя реальную ошибку.
+      push({
+        stage: 'error',
+        percent: undefined,
+        message: localize(feedUrl() ? 'idle.feed404' : 'idle.github404')
+      }, true);
       return;
     }
     if (portable) {
@@ -104,10 +105,13 @@ export function createUpdater(send: (status: UpdateStatus) => void, feedUrl: () 
         await autoUpdater.checkForUpdates();
       } catch (error) {
         const raw = error instanceof Error ? error.message : localize('idle.noNetwork');
-        push({
-          stage: 'idle',
-          message: /No published versions|404/i.test(raw) ? localize('idle.noReleasesShort2') : localize('idle.silentFailed', { error: raw })
-        });
+        if (/No published versions/i.test(raw)) {
+          push({ stage: 'idle', message: localize('idle.noReleasesShort2') });
+        } else if (/404/i.test(raw)) {
+          push({ stage: 'error', message: localize(feedUrl() ? 'idle.feed404' : 'idle.github404') });
+        } else {
+          push({ stage: 'idle', message: localize('idle.silentFailed', { error: raw }) });
+        }
       } finally {
         silent = false;
       }

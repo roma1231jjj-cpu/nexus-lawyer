@@ -37,6 +37,16 @@ Three themes, the same across every Nexus app: Midnight (black + violet), Ivory 
 - **Three themes.** Midnight (black + violet), Ivory (white + blue), Aurum (graphite + gold). Glassmorphism, no generic AI-looking default.
 - **Model of your choice.** Ollama, llama.cpp, Ada 4B (127.0.0.1:8090), Nexus-Harness (:8848) or any OpenAI-compatible API, cloud included.
 
+## Security and data
+
+- Cases, attachments, chat history and document drafts are stored locally in `%APPDATA%\Nexus-Юрист` as ordinary files and in `localStorage`. The app does not add application-level encryption: access is limited by the OS account and file permissions. This is a deliberate threat model for a local offline tool, not a secrets vault.
+- The API key is kept through DPAPI (Windows) or Keychain. If OS encryption is unavailable, the key stays only in memory until restart, Settings shows the actual status, and an old plain-text key is removed from disk.
+- Attachments are copied into the case folder and stored as relative paths. Opening and removal validate `realpath` and ownership by that specific case, so a link outside the case folder is not opened.
+- When JSON is corrupted, a `.corrupt-*` copy is kept next to it and the app reports what was recovered. A file-access error is not treated as corruption and the file is not renamed. Backups of `userData`, cloud sync and disk backups contain this data in plain text — protect them with OS controls and disk encryption.
+- Chat history is saved automatically so a consultation is not lost. The clear button removes the record from `chat.json`, but does not guarantee that traces are physically erased from the drive or backups.
+- The network is used only for the configured model API and the update server; cases and attachments are not uploaded automatically. Only the question and dialogue history go to the configured model.
+- Built-in legal provisions are reference material. The app does not automatically confirm their current revision or official sources; verify the text in an official source before use. AI answers may not match the cited provisions, and the all-countries mode may mix jurisdictions.
+
 ## Install
 
 | Format | File | Folder |

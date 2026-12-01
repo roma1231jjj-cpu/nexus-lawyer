@@ -34,7 +34,6 @@ const normalize = (item: Partial<LegalCase>): LegalCase => ({
   notes: Array.isArray(item.notes)
     ? item.notes
         .filter((note) => note && typeof note.text === 'string')
-        .slice(-200)
         .map((note) => ({
           id: clean(note.id, 64),
           text: String(note.text).slice(0, 20000),
@@ -44,7 +43,6 @@ const normalize = (item: Partial<LegalCase>): LegalCase => ({
   files: Array.isArray(item.files)
     ? item.files
         .filter((file) => file && typeof file.path === 'string')
-        .slice(0, 200)
         .map((file) => ({
           name: clean(file.name, 200),
           path: String(file.path),
@@ -59,15 +57,60 @@ const normalize = (item: Partial<LegalCase>): LegalCase => ({
 
 export function createCases(dir: string, store: { read: <T>(name: string, fallback: T) => T; write: (name: string, data: unknown) => void }) {
   const file = () => path.join(dir, 'cases.json');
+  const root = () => path.join(dir, 'cases');
   const folder = (id: string) => {
     if (!ID_RE.test(id)) throw new Error('bad case id');
-    return path.join(dir, 'cases', id);
+    return path.join(root(), id);
   };
 
-  const list = () => store.read<LegalCase[]>('cases.json', []).map(normalize);
+  // Пути вложений храним относительно папки данных: перенос userData на
+  // другой диск/компьютер не должен ломать открытие файлов.
+  const resolveStored = (target: string) => (path.isAbsolute(target) ? path.resolve(target) : path.resolve(dir, target));
+  const toStored = (target: string) => {
+    const full = resolveStored(target);
+    const rel = path.relative(dir, full);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return target;
+    return rel.split(path.sep).join('/');
+  };
+  const insideReal = (target: string, base: string) => {
+    const full = path.resolve(target);
+    const rootPath = path.resolve(base);
+    if (full !== rootPath && !full.startsWith(rootPath + path.sep)) return false;
+    try {
+      const real = fs.realpathSync.native(full);
+      const realRoot = fs.realpathSync.native(rootPath);
+      return real === realRoot || real.startsWith(realRoot + path.sep);
+    } catch {
+      // для открытия/удаления файл уже должен существовать; несуществующий
+      // путь сюда не попадает, а битая ссылка считается выходом наружу
+      return false;
+    }
+  };
+
+  const list = () => {
+    const saved = store.read<unknown>('cases.json', []);
+    const rows = Array.isArray(saved) ? saved : [];
+    return rows
+      .filter((item): item is Partial<LegalCase> => Boolean(item) && typeof item === 'object')
+      .map((item) => {
+        const normalized = normalize(item);
+        return {
+          ...normalized,
+          files: normalized.files.map((entry) => ({ ...entry, path: toStored(resolveStored(entry.path)) }))
+        };
+      });
+  };
 
   const save = (raw: Partial<LegalCase>) => {
     const items = list();
+    // не обрезаем заметки/файлы молча: лучше честно отказать, чем потерять
+    // часть данных при следующем сохранении
+    if (Array.isArray(raw.notes) && raw.notes.length > 200) {
+      return { ok: false as const, error: 'notes limit 200' };
+    }
+    if (Array.isArray(raw.files) && raw.files.length > 200) {
+      return { ok: false as const, error: 'files limit 200' };
+    }
     const next = normalize({ ...raw, updatedAt: now() });
     if (!next.id) next.id = `case-${Date.now().toString(36)}`;
     const index = items.findIndex((entry) => entry.id === next.id);
@@ -132,6 +175,7 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
     const items = list();
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found' };
+    if (item.notes.length >= 200) return { ok: false as const, error: 'notes limit 200' };
     item.notes = [...item.notes, { id: `note-${Date.now().toString(36)}`, text: String(text).slice(0, 20000), createdAt: now() }];
     item.updatedAt = now();
     item.version = (item.version ?? 1) + 1;
@@ -144,6 +188,9 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
     const items = list();
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found', files: [] as CaseFile[] };
+    if (item.files.length + sources.length > 200) {
+      return { ok: false as const, error: 'files limit 200', files: item.files };
+    }
     const target = folder(id);
     fs.mkdirSync(target, { recursive: true });
     const created: string[] = [];
@@ -158,12 +205,13 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
     };
     try {
       for (const source of sources) {
+        if (!fs.statSync(source).isFile()) throw new Error('not a file');
         // одинаковые имена не перезаписывают предыдущее вложение
         const name = unique(path.basename(source));
         const copy = path.join(target, name);
         fs.copyFileSync(source, copy);
         created.push(copy);
-        added.push({ name, path: copy, size: fs.statSync(copy).size, addedAt: now() });
+        added.push({ name, path: toStored(copy), size: fs.statSync(copy).size, addedAt: now() });
       }
     } catch (error) {
       // откатываем частичное копирование, чтобы не оставлять бесхозные файлы
@@ -200,11 +248,10 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
     const items = list();
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found' };
-    const file = item.files.find((entry) => entry.path === target);
+    const full = resolveStored(target);
+    const file = item.files.find((entry) => resolveStored(entry.path) === full);
     if (!file) return { ok: false as const, error: 'file not found' };
-    const caseRoot = path.resolve(folder(id));
-    const full = path.resolve(target);
-    if (!full.startsWith(caseRoot + path.sep)) return { ok: false as const, error: 'outside' };
+    if (!insideReal(full, folder(id))) return { ok: false as const, error: 'outside' };
     // Файл откладываем рядом: если база не запишется, вернём его на место.
     const trash = `${full}.deleting-${Date.now().toString(36)}`;
     let parked = false;
@@ -216,7 +263,7 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
     } catch (error) {
       return { ok: false as const, error: error instanceof Error ? error.message : 'file not removed' };
     }
-    item.files = item.files.filter((entry) => entry.path !== target);
+    item.files = item.files.filter((entry) => resolveStored(entry.path) !== full);
     item.updatedAt = now();
     item.version = (item.version ?? 1) + 1;
     try {
@@ -242,13 +289,20 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
   };
 
   const inside = (target: string) => {
-    // открывать/удалять можно только вложения, а не любой файл внутри userData
-    const root = path.resolve(dir, 'cases');
-    const full = path.resolve(target);
-    return full.startsWith(root + path.sep);
+    // открывать/удалять можно только вложения, а не любой файл внутри userData.
+    // Для ещё не созданного пути достаточно лексической проверки; существующий
+    // путь дополнительно проверяется через realpath (симлинки).
+    const full = resolveStored(target);
+    const caseRoot = path.resolve(root());
+    const lexical = full === caseRoot || full.startsWith(caseRoot + path.sep);
+    return lexical && (!fs.existsSync(full) || insideReal(full, caseRoot));
+  };
+  const insideCase = (id: string, target: string) => {
+    if (!ID_RE.test(id)) return false;
+    return insideReal(resolveStored(target), folder(id));
   };
 
-  return { list, save, remove, appendNote, attach, removeFile, inside, folder, file };
+  return { list, save, remove, appendNote, attach, removeFile, inside, insideCase, resolve: resolveStored, folder, file };
 }
 
 export type Cases = ReturnType<typeof createCases>;

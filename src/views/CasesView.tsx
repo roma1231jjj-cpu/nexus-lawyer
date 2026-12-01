@@ -52,8 +52,10 @@ export default function CasesView({ cases, country, onChange }: Props) {
   const [note, setNote] = useState('');
   const [flash, setFlash] = useState<string | null>(restored.current ? t('cases.draftRestored') : null);
   const dirtyRef = useRef(dirty);
+  const draftRef = useRef(draft);
 
   dirtyRef.current = dirty;
+  draftRef.current = draft;
 
   useEffect(() => {
     if (dirtyRef.current) return;
@@ -68,6 +70,8 @@ export default function CasesView({ cases, country, onChange }: Props) {
     if (!cases.length) return;
     setSelected(cases[0].id);
     setDraft(cases[0]);
+    // заметка относится к карточке: при автопереключении не переносим её
+    setNote('');
   }, [cases, selected]);
 
   useEffect(() => {
@@ -91,7 +95,9 @@ export default function CasesView({ cases, country, onChange }: Props) {
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify(value));
     } catch {
-      /* приватный режим */
+      // не теряем молча: в приватном режиме/при переполнении пользователь
+      // должен знать, что черновик не переживёт перезапуск
+      setFlash(t('cases.draftStorageFailed'));
     }
   };
 
@@ -99,7 +105,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
     try {
       localStorage.removeItem(DRAFT_KEY);
     } catch {
-      /* приватный режим */
+      setFlash(t('cases.draftStorageFailed'));
     }
   };
 
@@ -136,21 +142,38 @@ export default function CasesView({ cases, country, onChange }: Props) {
   };
 
   const save = async (): Promise<LegalCase | null> => {
-    if (!draft.title.trim()) {
+    const snapshot = draft;
+    if (!snapshot.title.trim()) {
       setFlash(t('cases.nameRequired'));
       return null;
     }
     try {
-      const result = await api.saveCase(draft);
+      const result = await api.saveCase(snapshot);
       if (!result.ok || !result.item) {
-        setFlash(result.error === 'stale' ? t('cases.stale') : t('cases.saveFailed'));
+        setFlash(
+          result.error?.includes('limit') ? t('cases.limitReached') : result.error === 'stale' ? t('cases.stale') : t('cases.saveFailed')
+        );
         if (result.error === 'stale') await onChange();
         return null;
       }
-      clearDraft();
-      setDraft(result.item);
-      setSelected(result.item.id);
-      setDirty(false);
+      if (draftRef.current.id !== snapshot.id) {
+        // пользователь успел открыть другое дело — не подменяем его карточку
+        await onChange();
+        return result.item;
+      }
+      if (draftRef.current !== snapshot) {
+        // во время сохранения появились новые правки: сохраняем их локально,
+        // а из ответа берём только версию, иначе они молча потеряются
+        const next = { ...draftRef.current, version: result.item.version, updatedAt: result.item.updatedAt };
+        setDraft(next);
+        setDirty(true);
+        persistDraft(next);
+      } else {
+        clearDraft();
+        setDraft(result.item);
+        setSelected(result.item.id);
+        setDirty(false);
+      }
       await onChange();
       return result.item;
     } catch {
@@ -166,19 +189,27 @@ export default function CasesView({ cases, country, onChange }: Props) {
       setSelected('');
       setDraft(blank(country));
       setDirty(false);
+      setNote('');
       return;
     }
     if (!window.confirm(t('cases.deleteConfirm'))) return;
+    const id = draft.id;
     try {
-      const result = await api.deleteCase(draft.id);
+      const result = await api.deleteCase(id);
       if (!result.ok) {
         setFlash(t('cases.saveFailed'));
+        return;
+      }
+      if (draftRef.current.id !== id) {
+        // дело удалено, но пользователь уже открыл другое — не сбрасываем его
+        await onChange();
         return;
       }
       clearDraft();
       setSelected('');
       setDraft(blank(country));
       setDirty(false);
+      setNote('');
       await onChange();
     } catch {
       setFlash(t('cases.saveFailed'));
@@ -186,9 +217,23 @@ export default function CasesView({ cases, country, onChange }: Props) {
   };
 
   const attach = async () => {
+    // Сначала выбираем файлы и только потом сохраняем карточку. Отмена
+    // диалога больше не фиксирует черновик, а выбранные файлы не теряются.
+    let chosen: { ok: boolean; canceled: boolean; paths: string[] } | null = null;
+    try {
+      chosen = await api.pickCaseFiles();
+    } catch {
+      setFlash(t('cases.attachNeedSave'));
+      return;
+    }
+    if (!chosen?.ok) {
+      setFlash(t('cases.attachNeedSave'));
+      return;
+    }
+    if (chosen.canceled || !chosen.paths.length) return;
+
     let id = draft.id;
     if (dirtyRef.current || !cases.some((item) => item.id === draft.id)) {
-      // сначала фиксируем правки карточки, иначе прикрепление их молча теряет
       const result = await save();
       if (!result) {
         setFlash(t('cases.attachNeedSave'));
@@ -196,16 +241,31 @@ export default function CasesView({ cases, country, onChange }: Props) {
       }
       id = result.id;
     }
+    if (draftRef.current.id !== id) return;
+    const beforeAttach = draftRef.current;
+    const wasDirty = dirtyRef.current;
     try {
-      const result = await api.attach(id);
+      const result = await api.attach(id, chosen.paths);
       if (result.canceled) return;
       if (!result.ok) {
-        setFlash(result.error ?? t('cases.attachNeedSave'));
+        setFlash(result.error?.includes('limit') ? t('cases.limitReached') : result.error ?? t('cases.attachNeedSave'));
         return;
       }
-      setDraft((prev) => ({ ...prev, files: result.files }));
-      setDirty(false);
-      clearDraft();
+      if (draftRef.current.id !== id) {
+        await onChange();
+        return;
+      }
+      const edited = wasDirty || draftRef.current !== beforeAttach;
+      const next = {
+        ...draftRef.current,
+        files: result.files,
+        version: result.item?.version ?? draftRef.current.version,
+        updatedAt: result.item?.updatedAt ?? draftRef.current.updatedAt
+      };
+      setDraft(next);
+      setDirty(edited);
+      if (edited) persistDraft(next);
+      else clearDraft();
       await onChange();
     } catch {
       setFlash(t('cases.attachNeedSave'));
@@ -214,17 +274,27 @@ export default function CasesView({ cases, country, onChange }: Props) {
 
   const removeFile = async (path: string) => {
     if (!window.confirm(t('cases.removeFileConfirm'))) return;
-    if (dirtyRef.current && cases.some((item) => item.id === draft.id)) {
-      // удаление файла не должно затирать несохранённые поля карточки
-      const saved = await save();
-      if (!saved) return;
-    }
-    const result = await api.removeCaseFile(draft.id, path).catch(() => null);
+    const id = draft.id;
+    const result = await api.removeCaseFile(id, path).catch(() => null);
     if (!result?.ok || !result.item) {
       setFlash(t('cases.saveFailed'));
       return;
     }
-    setDraft(result.item);
+    if (draftRef.current.id !== id) {
+      await onChange();
+      return;
+    }
+    // Меняем только список файлов/версию. Поля, которые пользователь ещё
+    // редактирует, и локальные заметки остаются нетронутыми.
+    const next = {
+      ...draftRef.current,
+      files: result.item.files,
+      version: result.item.version,
+      updatedAt: result.item.updatedAt
+    };
+    setDraft(next);
+    if (dirtyRef.current) persistDraft(next);
+    else clearDraft();
     if (result.warning) setFlash(t('cases.removeFileWarning', { error: result.warning }));
     await onChange();
   };
@@ -235,30 +305,55 @@ export default function CasesView({ cases, country, onChange }: Props) {
   };
 
   const addNote = async () => {
-    if (!note.trim()) return;
-    if (dirtyRef.current && cases.some((item) => item.id === draft.id)) {
-      // сохраняем поля карточки, но заметку добавляем отдельно, чтобы не потерять правки
-      const saved = await save();
-      if (!saved) return;
-    }
-    if (!cases.some((item) => item.id === draft.id)) {
-      const next = { ...draft, notes: [...draft.notes, { id: uid(), text: note.trim(), createdAt: new Date().toISOString() }] };
+    const text = note.trim();
+    if (!text) return;
+    const savedCase = cases.some((item) => item.id === draft.id);
+    // Новую заметку к несохранённой или уже изменённой карточке добавляем
+    // локально: иначе пришлось бы сохранять поля раньше времени и затирать
+    // то, что пользователь ещё редактирует.
+    if (!savedCase || dirtyRef.current) {
+      if (draftRef.current.notes.length >= 200) {
+        setFlash(t('cases.limitReached'));
+        return;
+      }
+      const next = {
+        ...draftRef.current,
+        notes: [...draftRef.current.notes, { id: uid(), text, createdAt: new Date().toISOString() }]
+      };
       setDraft(next);
       setNote('');
       setDirty(true);
       persistDraft(next);
       return;
     }
+    const id = draft.id;
     try {
-      const result = await api.caseNote(draft.id, note.trim());
+      const result = await api.caseNote(id, text);
       if (!result.ok || !result.item) {
-        setFlash(result.error === 'stale' ? t('cases.stale') : t('cases.saveFailed'));
+        setFlash(
+          result.error?.includes('limit') ? t('cases.limitReached') : result.error === 'stale' ? t('cases.stale') : t('cases.saveFailed')
+        );
         return;
       }
-      setDraft(result.item);
+      if (draftRef.current.id !== id) {
+        await onChange();
+        return;
+      }
+      const latest = draftRef.current;
+      const next = {
+        ...latest,
+        notes: result.item.notes,
+        version: result.item.version,
+        updatedAt: result.item.updatedAt
+      };
+      setDraft(next);
       setNote('');
-      setDirty(false);
-      clearDraft();
+      // если пользователь начал править поля во время запроса — не теряем их
+      if (dirtyRef.current) persistDraft(next);
+      else {
+        setDirty(false);
+        clearDraft();
+      }
       await onChange();
     } catch {
       setFlash(t('cases.saveFailed'));

@@ -7,6 +7,41 @@ export type Source = { id: string; code: string; number: string; title: string; 
 
 const trim = (value: string, max: number) => (value.length > max ? value.slice(0, max) + '…' : value);
 
+/** Достаёт текст из JSON-ответа OpenAI-совместимого сервера. */
+function answerText(data: unknown): string {
+  if (!data || typeof data !== 'object') return '';
+  const payload = data as {
+    choices?: { delta?: { content?: string }; message?: { content?: string } }[];
+    message?: { content?: string };
+    response?: string;
+  };
+  return payload.choices?.[0]?.delta?.content ?? payload.choices?.[0]?.message?.content ?? payload.message?.content ?? payload.response ?? '';
+}
+
+/**
+ * Сервер может отдать SSE с неверным content-type (или без него). Такой ответ
+ * раньше попадал в чат сырым текстом data: {...} вместо нормального ответа.
+ */
+function parseEventStream(raw: string, onDelta: (delta: string) => void): string {
+  let text = '';
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const delta = answerText(JSON.parse(payload));
+      if (delta) {
+        text += delta;
+        onDelta(delta);
+      }
+    } catch {
+      /* не JSON — пропускаем строку */
+    }
+  }
+  return text;
+}
+
 export function buildSources(query: string, country: string, laws: Laws, limit = 5): Source[] {
   const hits = laws.search(query, country, limit + 3).hits;
   const seen = new Set<string>();
@@ -160,12 +195,14 @@ export async function streamChat(options: {
       const raw = await response.text();
       stop();
       if (raw.trim().startsWith('{')) {
-        const data = JSON.parse(raw) as {
-          choices?: { message?: { content?: string } }[];
-          response?: string;
-        };
-        const text = data.choices?.[0]?.message?.content ?? data.response ?? '';
+        const data = JSON.parse(raw);
+        const text = answerText(data);
         if (text) onDelta(text);
+        return text ? { text } : { text: '', error: 'empty answer' };
+      }
+      // SSE без content-type: разбираем data:-строки, а не отдаём их в чат
+      if (raw.includes('data:')) {
+        const text = parseEventStream(raw, onDelta);
         return text ? { text } : { text: '', error: 'empty answer' };
       }
       if (raw.trim()) {
@@ -194,7 +231,7 @@ export async function streamChat(options: {
         error?: { message?: string };
       };
       if (chunk.error?.message) return;
-      const delta = chunk.choices?.[0]?.delta?.content ?? chunk.message?.content ?? chunk.response ?? '';
+      const delta = answerText(chunk);
       if (delta) {
         text += delta;
         onDelta(delta);

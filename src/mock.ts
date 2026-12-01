@@ -61,8 +61,9 @@ export function createMockApi(): Api {
   let cases: LegalCase[] = readJson<LegalCase[]>(CASES_KEY, []);
 
   return {
-    info: async () => ({ version: '1.0.0', platform: 'web', userData: 'browser preview', packaged: false, shots: false, electron: 'web', repo: { owner: 'roma1231jjj-cpu', repo: 'nexus-lawyer' } }),
+    info: async () => ({ version: '1.0.0', platform: 'web', userData: 'browser preview', packaged: false, shots: false, electron: 'web', repo: { owner: 'roma1231jjj-cpu', repo: 'nexus-lawyer' }, warnings: [] }),
     getSettings: async () => settings,
+    keyInfo: async () => ({ encryption: false, persisted: settings.apiKey ? 'plaintext' : 'none', inMemory: Boolean(settings.apiKey) }),
     saveSettings: async (patch) => {
       settings = { ...settings, ...patch };
       writeJson(SETTINGS_KEY, settings);
@@ -106,8 +107,8 @@ export function createMockApi(): Api {
       return { articles: list, codes: [...codes.values()] };
     },
     lawsImport: async () => ({ imported: 0, skipped: 0, failed: 0, canceled: false, files: [] }),
-    chatHistory: async () => [],
-    saveChat: async () => true,
+    chatHistory: async () => ({ messages: [], dropped: 0, truncated: 0 }),
+    saveChat: async () => ({ ok: true, dropped: 0, truncated: 0 }),
     clearChat: async () => true,
     caseNote: async (id, text) => {
       const found = cases.find((entry) => entry.id === id);
@@ -130,9 +131,10 @@ export function createMockApi(): Api {
       writeJson(CASES_KEY, cases);
       return { ok: true };
     },
+    pickCaseFiles: async () => ({ ok: true, canceled: true, paths: [] }),
     attach: async (id) => {
       const found = cases.find((entry) => entry.id === id);
-      return { ok: Boolean(found), files: found?.files ?? [], canceled: false };
+      return { ok: Boolean(found), files: found?.files ?? [], item: found, canceled: false };
     },
     removeCaseFile: async (id, target) => {
       const found = cases.find((entry) => entry.id === id);

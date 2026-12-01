@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, type Country, type Settings, type Theme } from '../api';
 import { IconFolder, IconRefresh, IconSpark } from '../components/Icons';
 import { countryLabel, useLang, useT } from '../i18n';
@@ -8,7 +8,7 @@ type Props = {
   settings: Settings;
   countries: Country[];
   onSave: (patch: Partial<Settings>) => Promise<Settings>;
-  onCountry: (code: string) => Promise<void>;
+  onCountry: (code: string) => Promise<boolean>;
   onTheme: (theme: Theme) => void;
   onLanguage: (lang: Lang) => void;
   info: { version: string; userData: string; electron: string; packaged: boolean } | null;
@@ -31,6 +31,11 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
   const [probe, setProbe] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState(settings);
+  const [keyState, setKeyState] = useState<{ encryption: boolean; persisted: 'encrypted' | 'plaintext' | 'none'; inMemory: boolean } | null>(null);
+
+  useEffect(() => {
+    api.keyInfo().then(setKeyState).catch(() => undefined);
+  }, []);
 
   const persist = async (patch: Partial<Settings>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -46,6 +51,7 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
         return merged;
       });
       setError(null);
+      if ('apiKey' in patch) setKeyState(await api.keyInfo().catch(() => null));
     } catch {
       setError(t('settings.saveFailed'));
     }
@@ -142,6 +148,15 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
               onBlur={() => void persist({ apiKey: draft.apiKey.trim() })}
             />
             <div className="hint-line">{remoteWithKey ? t('settings.keyRemoteWarning') : t('settings.keyLocalHint')}</div>
+            {keyState && keyState.inMemory && keyState.persisted === 'none' && (
+              <div className="hint-line" style={{ color: 'var(--warn, #b8860b)' }}>{t('settings.keySessionOnly')}</div>
+            )}
+            {keyState?.persisted === 'plaintext' && (
+              <div className="hint-line" style={{ color: 'var(--warn, #b8860b)' }}>{t('settings.keyPlaintext')}</div>
+            )}
+            {keyState?.persisted === 'encrypted' && !keyState.inMemory && (
+              <div className="hint-line" style={{ color: 'var(--warn, #b8860b)' }}>{t('settings.keyUnreadable')}</div>
+            )}
           </div>
           <div className="field">
             <label>{t('settings.temperature', { value: draft.temperature.toFixed(2) })}</label>
@@ -216,7 +231,10 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
               onChange={(event) => {
                 const code = event.target.value;
                 setDraft((prev) => ({ ...prev, country: code }));
-                void onCountry(code);
+                void onCountry(code).then((ok) => {
+                  // отмена подтверждения не должна оставлять селект с чужим значением
+                  if (!ok) setDraft((prev) => ({ ...prev, country: settings.country }));
+                });
               }}
             >
               <option value="ALL">{t('laws.allCountries')}</option>

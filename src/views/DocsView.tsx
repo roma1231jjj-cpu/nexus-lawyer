@@ -87,6 +87,7 @@ export default function DocsView({ country, demo }: Props) {
   const [activeId, setActiveId] = useState<string>('');
   const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>(readDrafts);
   const [status, setStatus] = useState<string | null>(null);
+  const [storage, setStorage] = useState<string | null>(null);
   const [rfConfirmed, setRfConfirmed] = useState(false);
   const seeded = useRef<Set<string>>(new Set());
   const demoOn = Boolean(demo);
@@ -104,10 +105,24 @@ export default function DocsView({ country, demo }: Props) {
     if (demoOn) return;
     try {
       localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+      setStorage(null);
     } catch {
-      /* хранилище заполнено или отключено — не мешаем работе */
+      // черновик живёт только до перезагрузки — предупреждаем, а не молчим
+      setStorage(t('docs.draftStorageFailed'));
     }
   }, [drafts, demoOn]);
+
+  useEffect(() => {
+    // если черновик не записался, предупреждаем при закрытии окна, а не
+    // обещаем восстановление, которого не будет
+    if (!storage) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [storage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -115,9 +130,12 @@ export default function DocsView({ country, demo }: Props) {
       .then((list) => {
         if (cancelled) return;
         setTemplates(list);
+        setStatus(null);
         setActiveId((prev) => (list.some((item) => item.id === prev) ? prev : list[0]?.id ?? ''));
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setStatus(t('docs.templatesFailed'));
+      });
     return () => {
       cancelled = true;
     };
@@ -399,7 +417,8 @@ export default function DocsView({ country, demo }: Props) {
                   {warning}
                 </div>
               ))}
-              {status && <div className="hint-line">{status}</div>}
+              {storage && <div className="hint-line">{storage}</div>}
+          {status && <div className="hint-line">{status}</div>}
             </>
           )}
         </div>

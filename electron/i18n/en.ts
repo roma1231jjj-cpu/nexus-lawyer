@@ -46,5 +46,6 @@ export const en: Record<MainKey, string> = {
   'idle.noReleasesShort2': 'no releases on GitHub yet',
   'idle.downloadError': 'Download failed',
   'idle.feed404': 'The update feed returned 404: check the feed URL',
+  'idle.github404': 'GitHub returned 404: the update repository or release was not found',
   'idle.networkError': 'No network'
 };

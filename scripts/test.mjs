@@ -242,6 +242,24 @@ test('streamChat понимает сервер без SSE', async () => {
   assert.equal(result.text, 'обычный json');
 });
 
+test('streamChat разбирает SSE даже с неверным content-type', async () => {
+  const restore = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response('data: {"choices":[{"delta":{"content":"без типа"}}]}\n\ndata: [DONE]\n\n', {
+      headers: { 'content-type': 'text/plain' }
+    });
+  const deltas = [];
+  const result = await aiModule.streamChat({
+    settings,
+    messages: [{ role: 'user', content: 'привет' }],
+    signal: new AbortController().signal,
+    onDelta: (delta) => deltas.push(delta)
+  });
+  globalThis.fetch = restore;
+  assert.equal(result.text, 'без типа');
+  assert.deepEqual(deltas, ['без типа']);
+});
+
 test('streamChat отдаёт ошибку вместо пустоты при HTTP 500', async () => {
   const restore = globalThis.fetch;
   globalThis.fetch = async () => new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } });
@@ -304,8 +322,8 @@ test('вложения с одинаковым именем не перезап�
   assert.equal(result.ok, true);
   assert.equal(result.files.length, 2);
   assert.notEqual(result.files[0].path, result.files[1].path);
-  assert.equal(fs.readFileSync(result.files[0].path, 'utf8'), 'first');
-  assert.equal(fs.readFileSync(result.files[1].path, 'utf8'), 'second');
+  assert.equal(fs.readFileSync(path.join(dataDir, result.files[0].path), 'utf8'), 'first');
+  assert.equal(fs.readFileSync(path.join(dataDir, result.files[1].path), 'utf8'), 'second');
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -347,18 +365,57 @@ test('сбой записи базы не теряет удаляемое вло
   cases.save({ id: 'case-1', title: 'T', client: 'C', country: 'RU' });
   const attached = cases.attach('case-1', [source]);
   const file = attached.files[0];
+  const stored = path.join(dataDir, file.path);
   failWrites = true;
   const removedFile = cases.removeFile('case-1', file.path);
   assert.equal(removedFile.ok, false);
-  assert.equal(fs.existsSync(file.path), true, 'вложение должно остаться на месте');
+  assert.equal(fs.existsSync(stored), true, 'вложение должно остаться на месте');
   const removedCase = cases.remove('case-1');
   assert.equal(removedCase.ok, false);
   assert.equal(fs.existsSync(path.join(dataDir, 'cases', 'case-1')), true, 'папка дела должна остаться');
   assert.equal(cases.list().length, 1, 'дело не должно исчезнуть из базы');
   failWrites = false;
   assert.equal(cases.removeFile('case-1', file.path).ok, true);
-  assert.equal(fs.existsSync(file.path), false);
+  assert.equal(fs.existsSync(stored), false);
   assert.equal(cases.remove('case-1').ok, true);
   assert.equal(cases.list().length, 0);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('путь вложения относителен и переживает перенос папки данных', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const source = path.join(root, 'source.txt');
+  fs.writeFileSync(source, 'relative', 'utf8');
+  let data = [];
+  const store = { read: () => data, write: (_name, value) => { data = value; } };
+  const cases = casesModule.createCases(dataDir, store);
+  cases.save({ id: 'case-1', title: 'T', client: 'C', country: 'RU' });
+  const file = cases.attach('case-1', [source]).files[0];
+  assert.equal(path.isAbsolute(file.path), false, 'в базе не должно быть абсолютного пути');
+  const moved = path.join(root, 'moved');
+  fs.renameSync(dataDir, moved);
+  assert.equal(fs.readFileSync(path.join(moved, file.path), 'utf8'), 'relative');
+  const reopened = casesModule.createCases(moved, store);
+  assert.equal(reopened.list()[0].files[0].path, file.path);
+  assert.equal(reopened.insideCase('case-1', path.join(moved, file.path)), true);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('дело не принимает больше 200 заметок и 200 файлов', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  let data = [];
+  const store = { read: () => data, write: (_name, value) => { data = value; } };
+  const cases = casesModule.createCases(dataDir, store);
+  cases.save({ id: 'case-1', title: 'T', client: 'C', country: 'RU' });
+  for (let i = 0; i < 200; i += 1) assert.equal(cases.appendNote('case-1', `note ${i}`).ok, true);
+  assert.equal(cases.appendNote('case-1', 'overflow').ok, false);
+  assert.equal(cases.list()[0].notes.length, 200);
+  const tooMany = cases.save({ id: 'case-1', title: 'T', client: 'C', country: 'RU', notes: new Array(201).fill({ id: 'n', text: 'x', createdAt: new Date().toISOString() }) });
+  assert.equal(tooMany.ok, false);
+  assert.equal(cases.attach('case-1', new Array(201).fill('missing')).ok, false);
   fs.rmSync(root, { recursive: true, force: true });
 });

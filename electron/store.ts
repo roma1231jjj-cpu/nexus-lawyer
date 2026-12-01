@@ -47,30 +47,48 @@ function canEncrypt() {
  * Расшифровка возможна только после app.ready, поэтому createStore()
  * оставляет зашифрованный блок как есть и не подменяет ключ пустой строкой.
  */
-function decodeSettings(raw: StoredSettings): Partial<Settings> {
+function decodeSettings(input: unknown): Partial<Settings> {
+  const raw: StoredSettings =
+    input && typeof input === 'object' && !Array.isArray(input) ? (input as StoredSettings) : {};
   const next = { ...raw };
   delete next.apiKeyEnc;
+  // если ключ уже зашифрован, открытая копия не должна попадать в память/файл
+  if (raw.apiKeyEnc) delete next.apiKey;
   return next;
 }
+
+export type StoreIssue = { file: string; backup?: string; blocked?: boolean };
 
 export function createStore(dir: string) {
   const file = (name: string) => path.join(dir, name);
   const blockedWrites = new Set<string>();
+  const issues: StoreIssue[] = [];
   const read = <T,>(name: string, fallback: T): T => {
     const target = file(name);
     try {
       return JSON.parse(fs.readFileSync(target, 'utf8')) as T;
     } catch (error) {
       if (!fs.existsSync(target)) return fallback;
+      // Карантин — только для ошибки разбора JSON. Ошибку доступа/чтения
+      // нельзя выдавать за «повреждённый файл»: файл мог быть занят или
+      // защищён правами, и переименовывать его нельзя.
+      if (!(error instanceof SyntaxError)) {
+        blockedWrites.add(name);
+        issues.push({ file: name, blocked: true });
+        return fallback;
+      }
       // Повреждённый файл уводим в .corrupt-* и только потом отдаём fallback.
       // Раньше копия создавалась, но битый оригинал оставался на месте, и
       // следующее сохранение молча затирало его.
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const backup = target + '.corrupt-' + stamp;
       try {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        fs.renameSync(target, target + '.corrupt-' + stamp);
+        fs.renameSync(target, backup);
         blockedWrites.delete(name);
+        issues.push({ file: name, backup });
       } catch {
         blockedWrites.add(name);
+        issues.push({ file: name, blocked: true });
       }
       return fallback;
     }
@@ -85,13 +103,24 @@ export function createStore(dir: string) {
     fs.renameSync(target + '.tmp', target);
   };
 
-  const raw = read<StoredSettings>('settings.json', {});
+  const loaded = read<unknown>('settings.json', {});
+  const raw: StoredSettings =
+    loaded && typeof loaded === 'object' && !Array.isArray(loaded) ? (loaded as StoredSettings) : {};
   const saved = decodeSettings(raw);
   let keyEncrypted = !!raw.apiKeyEnc;
   // зашифрованный ключ держим до app.ready и расшифровываем лениво
   let pendingEnc = typeof raw.apiKeyEnc === 'string' ? raw.apiKeyEnc : '';
   let decodeTried = !pendingEnc;
   let settings: Settings = { ...defaultSettings, ...saved };
+  // где сейчас лежит ключ: encrypted — в apiKeyEnc, plaintext — старый файл,
+  // none — только в памяти (после сохранения без доступного шифрования)
+  let keyPersisted: 'encrypted' | 'plaintext' | 'none' = raw.apiKeyEnc
+    ? 'encrypted'
+    : typeof raw.apiKey === 'string' && raw.apiKey
+      ? 'plaintext'
+      : 'none';
+  // открытая копия могла остаться рядом с apiKeyEnc после сбоя миграции
+  let plaintextOnDisk = typeof raw.apiKey === 'string' && Boolean(raw.apiKey);
 
   /** До ready safeStorage недоступен: пробуем позже, блок не теряем. */
   const unlock = () => {
@@ -120,58 +149,141 @@ export function createStore(dir: string) {
       if (!LANGS.has(settings.language)) settings.language = 'ru';
       if (!LANGS.has(settings.answerLanguage)) settings.answerLanguage = settings.language;
       const stored: StoredSettings = { ...settings };
-      if ('apiKey' in patch) {
-        // ключ меняют явно: пустое значение означает «стереть»
-        if (patch.apiKey && canEncrypt()) {
-          try {
-            pendingEnc = safeStorage.encryptString(settings.apiKey).toString('base64');
-            stored.apiKeyEnc = pendingEnc;
-            delete stored.apiKey;
-            keyEncrypted = true;
-            decodeTried = true;
-          } catch {
-            /* останется открытым — приложение работает, предупреждение в настройках */
-          }
-        } else if (!patch.apiKey) {
-          delete stored.apiKeyEnc;
-          pendingEnc = '';
-          keyEncrypted = false;
-          decodeTried = true;
-        }
-      } else if (settings.apiKey && canEncrypt()) {
-        try {
-          pendingEnc = safeStorage.encryptString(settings.apiKey).toString('base64');
-          stored.apiKeyEnc = pendingEnc;
-          delete stored.apiKey;
-          keyEncrypted = true;
-          decodeTried = true;
-        } catch {
-          /* останется открытым — приложение работает, предупреждение в настройках */
-        }
-      } else if (pendingEnc) {
-        // ключ ещё не расшифрован (до ready) — сохраняем исходный блок
+      const encrypt = () => {
+        pendingEnc = safeStorage.encryptString(settings.apiKey).toString('base64');
         stored.apiKeyEnc = pendingEnc;
         delete stored.apiKey;
         keyEncrypted = true;
-      } else {
+        keyPersisted = 'encrypted';
+        plaintextOnDisk = false;
+        decodeTried = true;
+      };
+      // Если ОС не даёт шифрование, ключ не пишем открытым текстом: он
+      // остаётся только в памяти до перезапуска, а интерфейс честно предупреждает.
+      const sessionOnly = () => {
+        delete stored.apiKey;
         delete stored.apiKeyEnc;
+        pendingEnc = '';
+        keyEncrypted = false;
+        keyPersisted = 'none';
+        plaintextOnDisk = false;
+        decodeTried = true;
+      };
+      if ('apiKey' in patch) {
+        // ключ меняют явно: пустое значение означает «стереть»
+        if (!patch.apiKey) {
+          delete stored.apiKey;
+          delete stored.apiKeyEnc;
+          pendingEnc = '';
+          keyEncrypted = false;
+          keyPersisted = 'none';
+          plaintextOnDisk = false;
+          decodeTried = true;
+        } else if (canEncrypt()) {
+          try {
+            encrypt();
+          } catch {
+            sessionOnly();
+          }
+        } else {
+          sessionOnly();
+        }
+      } else if (settings.apiKey) {
+        if (canEncrypt()) {
+          try {
+            encrypt();
+          } catch {
+            sessionOnly();
+          }
+        } else if (pendingEnc) {
+          // ключ ещё не расшифрован (до ready) — сохраняем исходный блок
+          stored.apiKeyEnc = pendingEnc;
+          delete stored.apiKey;
+          keyEncrypted = true;
+          keyPersisted = 'encrypted';
+          plaintextOnDisk = false;
+        } else {
+          sessionOnly();
+        }
+      } else if (pendingEnc) {
+        // ключ не удалось расшифровать (другой профиль/сбой), но блок цел:
+        // обычное сохранение темы не должно стирать его с диска
+        stored.apiKeyEnc = pendingEnc;
+        delete stored.apiKey;
+        keyEncrypted = true;
+        keyPersisted = 'encrypted';
+      } else {
+        delete stored.apiKey;
+        delete stored.apiKeyEnc;
+        keyPersisted = 'none';
         keyEncrypted = false;
       }
       write('settings.json', stored);
+      plaintextOnDisk = false;
       return settings;
     },
     /** Одноразовая миграция ключа из старого settings.json после app.ready. */
     secureKey() {
       unlock();
-      if (!settings.apiKey || keyEncrypted || !canEncrypt()) return;
+      if (!settings.apiKey) {
+        // расшифровать не удалось, но рядом мог остаться старый открытый ключ:
+        // убираем его, сохранив зашифрованный блок
+        if (keyEncrypted && plaintextOnDisk && pendingEnc) {
+          try {
+            const stored: StoredSettings = { ...settings, apiKeyEnc: pendingEnc };
+            delete stored.apiKey;
+            write('settings.json', stored);
+            plaintextOnDisk = false;
+          } catch {
+            /* запись не удалась: попробуем при следующем сохранении */
+          }
+        }
+        return;
+      }
+      if (keyEncrypted) {
+        // рядом с apiKeyEnc мог остаться старый открытый ключ: убираем его
+        if (!plaintextOnDisk) return;
+        try {
+          const stored: StoredSettings = { ...settings, apiKeyEnc: pendingEnc };
+          delete stored.apiKey;
+          write('settings.json', stored);
+          plaintextOnDisk = false;
+          keyPersisted = 'encrypted';
+        } catch {
+          /* запись не удалась: попробуем при следующем сохранении */
+        }
+        return;
+      }
+      if (!canEncrypt()) {
+        // старый открытый ключ убираем с диска, оставляя его в памяти
+        try {
+          const stored: StoredSettings = { ...settings };
+          delete stored.apiKey;
+          delete stored.apiKeyEnc;
+          write('settings.json', stored);
+          keyPersisted = 'none';
+          plaintextOnDisk = false;
+        } catch {
+          /* запись не удалась: при следующем сохранении попробуем снова */
+        }
+        return;
+      }
       try {
         const stored: StoredSettings = { ...settings, apiKeyEnc: safeStorage.encryptString(settings.apiKey).toString('base64') };
         delete stored.apiKey;
         write('settings.json', stored);
         keyEncrypted = true;
+        keyPersisted = 'encrypted';
+        plaintextOnDisk = false;
       } catch {
-        /* не critical: ключ останется в открытом виде */
+        /* не critical: ключ останется в памяти, но не открытым текстом */
       }
+    },
+    keyInfo() {
+      return { encryption: canEncrypt(), persisted: keyPersisted, inMemory: Boolean(settings.apiKey) };
+    },
+    takeIssues() {
+      return issues.splice(0, issues.length);
     },
     read,
     write,

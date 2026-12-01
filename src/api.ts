@@ -68,6 +68,7 @@ export type LegalCase = {
   files: CaseFile[];
   createdAt: string;
   updatedAt: string;
+  version?: number;
 };
 
 export type DocField = {
@@ -106,9 +107,10 @@ export type UpdateStatus = {
 };
 
 export type Api = {
-  info(): Promise<{ version: string; platform: string; userData: string; packaged: boolean; build?: 'dev' | 'portable' | 'unpacked' | 'installer'; shots?: boolean; electron: string; repo: { owner: string; repo: string } }>;
+  info(): Promise<{ version: string; platform: string; userData: string; packaged: boolean; build?: 'dev' | 'portable' | 'unpacked' | 'installer'; shots?: boolean; electron: string; repo: { owner: string; repo: string }; warnings?: { file: string; backup?: string; blocked?: boolean }[] }>;
   getSettings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
+  keyInfo(): Promise<{ encryption: boolean; persisted: 'encrypted' | 'plaintext' | 'none'; inMemory: boolean }>;
   models(settings?: Settings): Promise<{ models: string[]; ok: boolean; error?: string }>;
   chat(payload: { requestId: string; messages: { role: string; content: string }[]; query: string; country: string; sources?: boolean }): Promise<{ text: string; sources: Source[]; error?: string; mode: 'ai' | 'offline'; cancelled?: boolean }>;
   stop(requestId: string): Promise<boolean>;
@@ -119,14 +121,15 @@ export type Api = {
   lawsImport(): Promise<{ imported: number; skipped: number; failed: number; canceled?: boolean; files: { name: string; added: number; skipped: number; errors: string[] }[] }>;
   lawsPacks(): Promise<{ file: string; articles: number; errors: string[]; dir: 'bundled' | 'user' }[]>;
   lawsPackRemove(name: string): Promise<{ ok: boolean }>;
-  chatHistory(): Promise<ChatMessage[]>;
-  saveChat(list: ChatMessage[]): Promise<boolean>;
+  chatHistory(): Promise<{ messages: ChatMessage[]; dropped: number; truncated: number }>;
+  saveChat(list: ChatMessage[]): Promise<{ ok: boolean; dropped: number; truncated: number }>;
   clearChat(): Promise<boolean>;
   cases(): Promise<LegalCase[]>;
   saveCase(item: LegalCase): Promise<{ ok: boolean; item?: LegalCase; error?: string; current?: LegalCase }>;
   deleteCase(id: string): Promise<{ ok: boolean; error?: string }>;
   caseNote(id: string, text: string): Promise<{ ok: boolean; item?: LegalCase; error?: string }>;
-  attach(id: string): Promise<{ ok: boolean; files: CaseFile[]; canceled?: boolean; error?: string }>;
+  pickCaseFiles(): Promise<{ ok: boolean; canceled: boolean; paths: string[] }>;
+  attach(id: string, paths?: string[]): Promise<{ ok: boolean; files: CaseFile[]; canceled?: boolean; error?: string; item?: LegalCase }>;
   removeCaseFile(id: string, target: string): Promise<{ ok: boolean; item?: LegalCase; error?: string; warning?: string }>;
   openFile(target: string): Promise<{ ok: boolean; error?: string }>;
   revealCase(id: string): Promise<{ ok: boolean; error?: string }>;
