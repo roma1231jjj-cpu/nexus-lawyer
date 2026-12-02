@@ -47,6 +47,15 @@ Three themes, the same across every Nexus app: Midnight (black + violet), Ivory 
 - The network is used only for the configured model API and the update server; cases and attachments are not uploaded automatically. Only the question and dialogue history go to the configured model.
 - Built-in legal provisions are reference material. The app does not automatically confirm their current revision or official sources; verify the text in an official source before use. AI answers may not match the cited provisions, and the all-countries mode may mix jurisdictions.
 
+## Limitations
+
+An honest list of what the app deliberately does **not** do:
+
+- Only the API key is encrypted (DPAPI/Keychain). Consultation history, cases, notes, attachments and document drafts are **not** encrypted by the app — they are plain files in `userData` and `localStorage`. Protection relies on the OS account, disk encryption and folder permissions. Client-data encryption is on the roadmap (see `docs/TODO.md`): it needs key management, migration of existing databases and a recovery story.
+- Relevance of provisions and whether links in AI answers actually match the cited material are **not verified automatically**: excerpts carry no “verified” status, search does not check that a provision is still in force, and sources in an AI answer are references to found provisions, not a legal cross-check. Always verify against the official text (pravo.gov.ru and equivalents).
+
+The full roadmap lives in `docs/TODO.md`.
+
 ## Install
 
 | Format | File | Folder |
