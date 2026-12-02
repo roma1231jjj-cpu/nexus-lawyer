@@ -306,11 +306,20 @@ export function createLaws(bundledDir: string, userFile: string) {
   const loadDir = (dir: string, replace = false) => {
     if (!fs.existsSync(dir)) return;
     const names = fs.readdirSync(dir).filter((name) => name.endsWith('.json'));
-    // Пользовательские пакеты применяются в порядке импорта (mtime), а не
-    // по имени: имя начинается с хэша, поэтому старый пакет мог перебить новый.
+    // Пользовательские пакеты применяются в порядке импорта, а не по имени:
+    // имя начинается с хэша, поэтому старый пакет мог перебить новый.
+    // Приоритет — метка времени, зашитая в имя импортированного файла
+    // (<hash>-<time36>-<name>): она переживает перенос базы, где mtime
+    // у всех файлов может стать одинаковым. Для старых файлов — mtime,
+    // при равенстве — имя (стабильно, без зависимости от файловой системы).
     if (replace) {
       names.sort((a, b) => {
         const time = (name: string) => {
+          const match = /^([0-9a-f]{10})-([0-9a-z]+)-/.exec(name);
+          if (match) {
+            const stamp = Number.parseInt(match[2], 36);
+            if (Number.isFinite(stamp) && stamp > 0) return stamp;
+          }
           try {
             return fs.statSync(path.join(dir, name)).mtimeMs;
           } catch {

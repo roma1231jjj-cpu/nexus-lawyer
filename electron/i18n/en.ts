@@ -30,6 +30,8 @@ export const en: Record<MainKey, string> = {
   'dialog.importTitle': 'Import a law pack',
   'dialog.importFilter': 'Law pack',
   'dialog.attachTitle': 'Add a file to the case',
+ 'app.caseRestored': 'Restored after a crash: {file}',
+ 'app.trashRemoved': 'Cleaned up crash leftovers: {file}',
   'dialog.saveDocTitle': 'Save the document',
 
   'idle.checking': 'Checking releases…',

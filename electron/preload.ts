@@ -45,6 +45,11 @@ const api = {
     ipcRenderer.on('update:status', listener);
     return () => ipcRenderer.removeListener('update:status', listener);
   },
+  onIssues: (handler: (issue: unknown) => void) => {
+    const listener = (_event: unknown, issue: unknown) => handler(issue);
+    ipcRenderer.on('store:issues', listener);
+    return () => ipcRenderer.removeListener('store:issues', listener);
+  },
   open: (url: string) => ipcRenderer.invoke('shell:open', url),
   minimize: () => ipcRenderer.invoke('window:minimize'),
   maximize: () => ipcRenderer.invoke('window:maximize'),

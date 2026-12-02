@@ -107,7 +107,7 @@ export type UpdateStatus = {
 };
 
 export type Api = {
-  info(): Promise<{ version: string; platform: string; userData: string; packaged: boolean; build?: 'dev' | 'portable' | 'unpacked' | 'installer'; shots?: boolean; electron: string; repo: { owner: string; repo: string }; warnings?: { file: string; backup?: string; blocked?: boolean }[] }>;
+  info(): Promise<{ version: string; platform: string; userData: string; packaged: boolean; build?: 'dev' | 'portable' | 'unpacked' | 'installer'; shots?: boolean; electron: string; repo: { owner: string; repo: string }; warnings?: { file: string; backup?: string; blocked?: boolean; note?: string }[] }>;
   getSettings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
   keyInfo(): Promise<{ encryption: boolean; persisted: 'encrypted' | 'plaintext' | 'none'; inMemory: boolean }>;
@@ -143,6 +143,7 @@ export type Api = {
   installUpdate(): Promise<{ ok: boolean; portable: boolean; message?: string }>;
   updateStatus(): Promise<UpdateStatus>;
   onUpdate(handler: (status: UpdateStatus) => void): () => void;
+  onIssues(handler: (issue: { file: string; backup?: string; blocked?: boolean; note?: string }) => void): () => void;
   open(url: string): Promise<boolean>;
   minimize(): Promise<void>;
   maximize(): Promise<void>;

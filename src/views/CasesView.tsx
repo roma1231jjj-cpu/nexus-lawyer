@@ -53,9 +53,11 @@ export default function CasesView({ cases, country, onChange }: Props) {
   const [flash, setFlash] = useState<string | null>(restored.current ? t('cases.draftRestored') : null);
   const dirtyRef = useRef(dirty);
   const draftRef = useRef(draft);
+  const casesRef = useRef(cases);
 
   dirtyRef.current = dirty;
   draftRef.current = draft;
+  casesRef.current = cases;
 
   useEffect(() => {
     if (dirtyRef.current) return;
@@ -142,7 +144,9 @@ export default function CasesView({ cases, country, onChange }: Props) {
   };
 
   const save = async (): Promise<LegalCase | null> => {
-    const snapshot = draft;
+    // снимок берём из ref: замыкание могло остаться с карточкой из прошлого
+    // рендера, а правки во время запроса сравниваем по ссылке на объект
+    const snapshot = draftRef.current;
     if (!snapshot.title.trim()) {
       setFlash(t('cases.nameRequired'));
       return null;
@@ -183,7 +187,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
   };
 
   const remove = async () => {
-    const saved = cases.some((item) => item.id === draft.id);
+    const saved = casesRef.current.some((item) => item.id === draftRef.current.id);
     if (!saved) {
       clearDraft();
       setSelected('');
@@ -193,7 +197,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
       return;
     }
     if (!window.confirm(t('cases.deleteConfirm'))) return;
-    const id = draft.id;
+    const id = draftRef.current.id;
     try {
       const result = await api.deleteCase(id);
       if (!result.ok) {
@@ -219,6 +223,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
   const attach = async () => {
     // Сначала выбираем файлы и только потом сохраняем карточку. Отмена
     // диалога больше не фиксирует черновик, а выбранные файлы не теряются.
+    const pickId = draftRef.current.id;
     let chosen: { ok: boolean; canceled: boolean; paths: string[] } | null = null;
     try {
       chosen = await api.pickCaseFiles();
@@ -231,9 +236,15 @@ export default function CasesView({ cases, country, onChange }: Props) {
       return;
     }
     if (chosen.canceled || !chosen.paths.length) return;
+    if (draftRef.current.id !== pickId) {
+      // карточка переключилась, пока был открыт диалог: слепой снимок
+      // старой карточки не сохраняем и файлы в неё не прикрепляем
+      setFlash(t('cases.attachNeedSave'));
+      return;
+    }
 
-    let id = draft.id;
-    if (dirtyRef.current || !cases.some((item) => item.id === draft.id)) {
+    let id = draftRef.current.id;
+    if (dirtyRef.current || !casesRef.current.some((item) => item.id === id)) {
       const result = await save();
       if (!result) {
         setFlash(t('cases.attachNeedSave'));
@@ -274,7 +285,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
 
   const removeFile = async (path: string) => {
     if (!window.confirm(t('cases.removeFileConfirm'))) return;
-    const id = draft.id;
+    const id = draftRef.current.id;
     const result = await api.removeCaseFile(id, path).catch(() => null);
     if (!result?.ok || !result.item) {
       setFlash(t('cases.saveFailed'));
@@ -307,7 +318,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
   const addNote = async () => {
     const text = note.trim();
     if (!text) return;
-    const savedCase = cases.some((item) => item.id === draft.id);
+    const savedCase = casesRef.current.some((item) => item.id === draftRef.current.id);
     // Новую заметку к несохранённой или уже изменённой карточке добавляем
     // локально: иначе пришлось бы сохранять поля раньше времени и затирать
     // то, что пользователь ещё редактирует.
@@ -326,7 +337,10 @@ export default function CasesView({ cases, country, onChange }: Props) {
       persistDraft(next);
       return;
     }
-    const id = draft.id;
+    const id = draftRef.current.id;
+    // снимок заметок на момент запроса: если во время него удалили/правили
+    // заметки локально, ответ сервера не должен вернуть удалённую заметку
+    const baseNotes = draftRef.current.notes;
     try {
       const result = await api.caseNote(id, text);
       if (!result.ok || !result.item) {
@@ -342,7 +356,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
       const latest = draftRef.current;
       const next = {
         ...latest,
-        notes: result.item.notes,
+        notes: latest.notes === baseNotes ? result.item.notes : latest.notes,
         version: result.item.version,
         updatedAt: result.item.updatedAt
       };

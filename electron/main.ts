@@ -14,12 +14,26 @@ const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 const shotsArg = process.argv.find((arg) => arg.startsWith('--shots'));
 
 let win: BrowserWindow | null = null;
-let store = createStore(app.getPath('userData'));
+const send = (channel: string, payload: unknown) => win?.webContents.send(channel, payload);
+// проблемы баз, найденные после старта окна, уходят в UI событием,
+// а до создания окна копятся и выдаются с app:info
+const pendingIssues: { file: string; backup?: string; blocked?: boolean; note?: string }[] = [];
+const reportIssue = (issue: { file: string; backup?: string; blocked?: boolean; note?: string }) => {
+  pendingIssues.push(issue);
+  send('store:issues', issue);
+};
+let store = createStore(app.getPath('userData'), reportIssue);
 let laws = createLaws(
   path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'laws'),
   path.join(app.getPath('userData'), 'laws-user')
 );
-let cases = createCases(app.getPath('userData'), store);
+let cases = createCases(app.getPath('userData'), store, (issue) => {
+  if (issue.note === 'restored') {
+    reportIssue({ file: issue.file, note: trNow('app.caseRestored', { file: path.basename(issue.file) }) });
+  } else if (issue.note === 'stale') {
+    reportIssue({ file: issue.file, note: trNow('app.trashRemoved', { file: path.basename(issue.file) }) });
+  }
+});
 let updater = createUpdater(
   (status) => win?.webContents.send('update:status', status),
   () => store.getSettings().feedUrl,
@@ -29,7 +43,20 @@ let updater = createUpdater(
 
 const trNow = (key: Parameters<typeof tr>[1], vars?: Record<string, string | number>) => tr(resolveLang(store.getSettings().language), key, vars);
 
-const send = (channel: string, payload: unknown) => win?.webContents.send(channel, payload);
+// пути вложений принимаем только из только что завершённого диалога выбора:
+// renderer не должен уметь скопировать в дело произвольный читаемый файл
+const pendingPicks = new Map<string, number>();
+const rememberPick = (paths: string[]) => {
+  const now = Date.now();
+  for (const [old, stamp] of pendingPicks) if (now - stamp > 10 * 60 * 1000) pendingPicks.delete(old);
+  for (const item of paths) pendingPicks.set(item, now);
+};
+const takePickedPaths = (sources: unknown[]) => {
+  const allowed = sources.filter((item) => typeof item === 'string' && pendingPicks.has(item)) as string[];
+  if (!allowed.length || allowed.length !== sources.length) return null;
+  for (const item of allowed) pendingPicks.delete(item);
+  return allowed;
+};
 
 const overlayColors: Record<string, { color: string; symbolColor: string }> = {
   midnight: { color: '#08070f', symbolColor: '#efeaff' },
@@ -189,7 +216,7 @@ function registerIpc() {
       repo: REPO,
       // повреждённая база не должна выглядеть как пустая: показываем, что именно
       // восстановлено и куда сохранена копия
-      warnings: store.takeIssues()
+      warnings: [...store.takeIssues(), ...pendingIssues.splice(0, pendingIssues.length)]
     };
   });
 
@@ -351,16 +378,25 @@ function registerIpc() {
       title: trNow('dialog.attachTitle'),
       properties: ['openFile', 'multiSelections']
     });
+    if (!result.canceled) rememberPick(result.filePaths);
     return { ok: true, canceled: result.canceled, paths: result.canceled ? [] : result.filePaths };
   });
   ipcMain.handle('cases:attach', async (_event, id: string, sources?: string[]) => {
     const item = cases.list().find((entry) => entry.id === id);
     if (!item) return { ok: false, error: 'not found', files: [] };
     // Выбор файлов отделён от сохранения карточки: отмена диалога больше не
-    // фиксирует черновик. Старый вызов без sources оставлен для совместимости.
-    const paths = Array.isArray(sources)
-      ? sources.filter((path) => typeof path === 'string')
-      : (await dialog.showOpenDialog(win!, { title: trNow('dialog.attachTitle'), properties: ['openFile', 'multiSelections'] })).filePaths;
+    // фиксирует черновик. Произвольные пути отклоняем — копировать в дело
+    // можно только то, что пользователь выбрал через диалог.
+    let paths: string[];
+    if (Array.isArray(sources)) {
+      const allowed = takePickedPaths(sources);
+      if (!allowed) return { ok: false, error: 'paths not picked', files: item.files };
+      paths = allowed;
+    } else {
+      const result = await dialog.showOpenDialog(win!, { title: trNow('dialog.attachTitle'), properties: ['openFile', 'multiSelections'] });
+      if (!result.canceled) rememberPick(result.filePaths);
+      paths = result.canceled ? [] : result.filePaths;
+    }
     if (!paths.length) return { ok: true, files: item.files, canceled: true };
     return cases.attach(id, paths);
   });

@@ -28,6 +28,8 @@ export const ru = {
   'dialog.importTitle': 'Импорт пакета законов',
   'dialog.importFilter': 'Пакет законов',
   'dialog.attachTitle': 'Добавить файл в дело',
+ 'app.caseRestored': 'Восстановлено после сбоя: {file}',
+ 'app.trashRemoved': 'Убраны аварийные остатки удаления: {file}',
   'dialog.saveDocTitle': 'Сохранить документ',
 
   'idle.checking': 'Проверяю релизы…',

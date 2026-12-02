@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 export type CaseFile = { name: string; path: string; size: number; addedAt: string };
 export type CaseNote = { id: string; text: string; createdAt: string };
@@ -55,7 +56,13 @@ const normalize = (item: Partial<LegalCase>): LegalCase => ({
   version: Number(item.version) || 1
 });
 
-export function createCases(dir: string, store: { read: <T>(name: string, fallback: T) => T; write: (name: string, data: unknown) => void }) {
+export type CaseIssue = { file: string; note: string };
+
+export function createCases(
+  dir: string,
+  store: { read: <T>(name: string, fallback: T) => T; write: (name: string, data: unknown) => void },
+  onIssue?: (issue: CaseIssue) => void
+) {
   const file = () => path.join(dir, 'cases.json');
   const root = () => path.join(dir, 'cases');
   const folder = (id: string) => {
@@ -72,6 +79,57 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return target;
     return rel.split(path.sep).join('/');
   };
+  // уникальное имя корзины: два удаления в одну миллисекунду или совпадение
+  // имён не должны перезаписать и потерять чужой файл
+  const trashName = () => `.deleting-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+
+  // аварийные остатки удаления: файл/папка остались под *.deleting-* после сбоя.
+  // Если оригинал на месте — мусор удаляем, если нет — восстанавливаем.
+  const sweepDeleting = () => {
+    const walk = (base: string, depth: number) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(base, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(base, entry.name);
+        const at = entry.name.indexOf('.deleting-');
+        if (at <= 0) {
+          if (entry.isDirectory() && depth > 0) walk(full, depth - 1);
+          continue;
+        }
+        const original = path.join(base, entry.name.slice(0, at));
+        try {
+          if (fs.existsSync(original)) {
+            fs.rmSync(full, { recursive: true, force: true });
+            onIssue?.({ file: entry.name, note: 'stale' });
+          } else {
+            fs.renameSync(full, original);
+            onIssue?.({ file: original, note: 'restored' });
+          }
+        } catch {
+          /* не блокируем запуск: недоубранное останется до следующего старта */
+        }
+      }
+    };
+    walk(root(), 2);
+  };
+  sweepDeleting();
+
+  // старые вложения хранили абсолютные пути: после переноса базы они указывают
+  // мимо. Пробуем найти файл в той же структуре внутри новой папки данных.
+  const legacyCandidate = (target: string) => {
+    if (!path.isAbsolute(target)) return null;
+    const marker = /[\\/]cases[\\/]/i.exec(target);
+    if (!marker) return null;
+    const rest = target.slice((marker.index ?? 0) + marker[0].length).split(/[\\/]+/);
+    const id = rest.shift() ?? '';
+    if (!ID_RE.test(id) || !rest.length) return null;
+    return path.join(root(), id, ...rest);
+  };
+
   const insideReal = (target: string, base: string) => {
     const full = path.resolve(target);
     const rootPath = path.resolve(base);
@@ -90,15 +148,36 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
   const list = () => {
     const saved = store.read<unknown>('cases.json', []);
     const rows = Array.isArray(saved) ? saved : [];
-    return rows
+    let migrated = false;
+    const items = rows
       .filter((item): item is Partial<LegalCase> => Boolean(item) && typeof item === 'object')
       .map((item) => {
         const normalized = normalize(item);
         return {
           ...normalized,
-          files: normalized.files.map((entry) => ({ ...entry, path: toStored(resolveStored(entry.path)) }))
+          files: normalized.files.map((entry) => {
+            let candidate = toStored(resolveStored(entry.path));
+            if (path.isAbsolute(entry.path)) {
+              const legacy = legacyCandidate(entry.path);
+              if (legacy && fs.existsSync(legacy)) {
+                candidate = toStored(legacy);
+                migrated = true;
+              }
+            }
+            return { ...entry, path: candidate };
+          })
         };
       });
+    // старые абсолютные пути переводим в относительные и сразу фиксируем в базе,
+    // иначе перенос папки данных ломал доступ к вложениям
+    if (migrated) {
+      try {
+        store.write('cases.json', items);
+      } catch {
+        /* конвертация повторится при следующем чтении */
+      }
+    }
+    return items;
   };
 
   const save = (raw: Partial<LegalCase>) => {
@@ -138,7 +217,7 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
     if (next.length === items.length) return { ok: false as const, error: 'not found' };
     // Папку сначала переименовываем в корзину рядом: если запись базы
     // упадёт, дело можно вернуть, а не потерять вместе с файлами.
-    const trash = `${folder(id)}.deleting-${Date.now().toString(36)}`;
+    const trash = `${folder(id)}${trashName()}`;
     let parked = false;
     try {
       if (fs.existsSync(folder(id))) {
@@ -251,9 +330,14 @@ export function createCases(dir: string, store: { read: <T>(name: string, fallba
     const full = resolveStored(target);
     const file = item.files.find((entry) => resolveStored(entry.path) === full);
     if (!file) return { ok: false as const, error: 'file not found' };
-    if (!insideReal(full, folder(id))) return { ok: false as const, error: 'outside' };
+    // путь должен оставаться в лексических пределах папки дела; realpath
+    // проверяем только для существующего файла — удалённый вручную с диска
+    // файл просто убираем из карточки без ошибки
+    const casePath = path.resolve(folder(id));
+    if (full !== casePath && !full.startsWith(casePath + path.sep)) return { ok: false as const, error: 'outside' };
+    if (fs.existsSync(full) && !insideReal(full, folder(id))) return { ok: false as const, error: 'outside' };
     // Файл откладываем рядом: если база не запишется, вернём его на место.
-    const trash = `${full}.deleting-${Date.now().toString(36)}`;
+    const trash = `${full}${trashName()}`;
     let parked = false;
     try {
       if (fs.existsSync(full)) {

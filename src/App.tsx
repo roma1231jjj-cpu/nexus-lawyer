@@ -118,12 +118,17 @@ export default function App() {
       setInfo(appInfo);
       setUpdate(status);
       if (appInfo?.warnings?.length) {
+        const noted = appInfo.warnings.filter((item) => item.note);
         const blocked = appInfo.warnings.filter((item) => item.blocked);
-        const recovered = appInfo.warnings.filter((item) => !item.blocked);
+        const recovered = appInfo.warnings.filter((item) => !item.note && !item.blocked);
         setToast(
-          blocked.length
-            ? t('app.dbBlocked', { files: blocked.map((item) => item.file).join(', ') })
-            : t('app.dbRecovered', { files: recovered.map((item) => item.backup ?? item.file).join(', ') })
+          noted.length
+            ? noted.map((item) => item.note).join(' ')
+            : blocked.length
+              ? t('app.dbBlocked', { files: blocked.map((item) => item.file).join(', ') })
+              : recovered.length
+                ? t('app.dbRecovered', { files: recovered.map((item) => item.backup ?? item.file).join(', ') })
+                : null
         );
       }
       const historyList = Array.isArray(history) ? history : (history?.messages ?? []);
@@ -159,6 +164,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const offIssues = api.onIssues?.((issue) => {
+      if (!issue) return;
+      setToast(
+        issue.note
+          ? issue.note
+          : issue.blocked
+            ? t('app.dbBlocked', { files: issue.file })
+            : t('app.dbRecovered', { files: issue.backup ?? issue.file })
+      );
+    }) ?? (() => () => undefined);
     const offChunk = api.onChunk(({ requestId, delta }) => {
       if (requestRef.current !== requestId) return;
       // ref — источник истины для очереди: без него следующий вопрос видел
@@ -169,10 +184,11 @@ export default function App() {
     });
     const offUpdate = api.onUpdate((status) => setUpdate(status));
     return () => {
+      offIssues();
       offChunk();
       offUpdate();
     };
-  }, []);
+  }, [t]);
 
   // демо-диалог живёт только в режиме скриншотов, иначе образец попадал в реальные данные
   useEffect(() => {
@@ -342,6 +358,9 @@ export default function App() {
     if (requestRef.current) {
       await stop();
     }
+    // ref и состояние очищаем вместе: иначе вопрос, отправленный до рендера,
+    // уходил бы с уже стёртым контекстом
+    messagesRef.current = [];
     setMessages([]);
     await api.clearChat?.().catch(() => undefined);
   }, [stop]);

@@ -156,6 +156,7 @@ export function createMockApi(): Api {
     installUpdate: async () => ({ ok: false, portable: false, message: 'browser preview' }),
     updateStatus: async () => ({ stage: 'idle' }),
     onUpdate: () => () => undefined,
+  onIssues: () => () => undefined,
     open: async (url) => {
       window.open(url, '_blank', 'noopener');
       return true;

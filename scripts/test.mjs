@@ -419,3 +419,117 @@ test('дело не принимает больше 200 заметок и 200 ф
   assert.equal(cases.attach('case-1', new Array(201).fill('missing')).ok, false);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('удаление отсутствующего файла убирает запись без ошибки', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const source = path.join(root, 'src', 'doc.txt');
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, 'doc', 'utf8');
+  let data = [];
+  const store = { read: () => data, write: (_name, value) => { data = value; } };
+  const cases = casesModule.createCases(dataDir, store);
+  cases.save({ id: 'case-1', title: 'T', client: 'C', country: 'RU' });
+  const file = cases.attach('case-1', [source]).files[0];
+  fs.rmSync(path.join(dataDir, file.path), { force: true });
+  const result = cases.removeFile('case-1', file.path);
+  assert.equal(result.ok, true, `ошибка: ${result.error}`);
+  assert.equal(result.item.files.length, 0);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('старые абсолютные пути мигрируют в относительные при переносе базы', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const oldDir = path.join(root, 'old-data');
+  const newDir = path.join(root, 'new-data');
+  fs.mkdirSync(path.join(oldDir, 'cases', 'case-1'), { recursive: true });
+  fs.writeFileSync(path.join(oldDir, 'cases', 'case-1', 'doc.txt'), 'old', 'utf8');
+  let data = [{
+    id: 'case-1', title: 'T', client: 'C', status: 'open', country: 'RU', summary: '',
+    notes: [], files: [{ name: 'doc.txt', path: path.join(oldDir, 'cases', 'case-1', 'doc.txt'), size: 3, addedAt: new Date().toISOString() }],
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), version: 1
+  }];
+  let persisted = [];
+  const store = { read: () => data, write: (_name, value) => { persisted = value; data = value; } };
+  const cases = casesModule.createCases(oldDir, store);
+  assert.equal(cases.list()[0].files[0].path, 'cases/case-1/doc.txt');
+  fs.renameSync(oldDir, newDir);
+  const reopened = casesModule.createCases(newDir, store);
+  const entry = reopened.list()[0].files[0];
+  assert.equal(path.isAbsolute(entry.path), false, 'абсолютный путь не сконвертирован');
+  assert.equal(entry.path, 'cases/case-1/doc.txt');
+  assert.equal(persisted[0].files[0].path, 'cases/case-1/doc.txt', 'миграция не зафиксирована в базе');
+  assert.equal(fs.readFileSync(path.join(newDir, entry.path), 'utf8'), 'old');
+  assert.equal(reopened.insideCase('case-1', path.join(newDir, entry.path)), true);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('временные имена корзины уникальны даже в одну миллисекунду', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const sourceA = path.join(root, 'a.txt');
+  const sourceB = path.join(root, 'b.txt');
+  fs.writeFileSync(sourceA, 'a', 'utf8');
+  fs.writeFileSync(sourceB, 'b', 'utf8');
+  let data = [];
+  const store = { read: () => data, write: (_name, value) => { data = value; } };
+  const cases = casesModule.createCases(dataDir, store);
+  cases.save({ id: 'case-1', title: 'T', client: 'C', country: 'RU' });
+  const attached = cases.attach('case-1', [sourceA, sourceB]);
+  const first = cases.removeFile('case-1', attached.files[0].path);
+  assert.equal(first.ok, true);
+  assert.equal(fs.existsSync(path.join(dataDir, attached.files[0].path)), false);
+  assert.equal(fs.readFileSync(path.join(dataDir, attached.files[1].path), 'utf8'), 'b', 'второй файл затёрт');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('аварийные .deleting-* восстанавливаются при старте', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'doc', 'utf8');
+  fs.renameSync(
+    path.join(dataDir, 'cases', 'case-1', 'doc.txt'),
+    path.join(dataDir, 'cases', 'case-1', `doc.txt.deleting-${Date.now().toString(36)}-abc`)
+  );
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-2'), { recursive: true });
+  fs.renameSync(
+    path.join(dataDir, 'cases', 'case-2'),
+    path.join(dataDir, 'cases', `case-2.deleting-${Date.now().toString(36)}-abc`)
+  );
+  const notes = [];
+  let data = [];
+  const store = { read: () => data, write: (_name, value) => { data = value; } };
+  casesModule.createCases(dataDir, store, (issue) => notes.push(issue));
+  assert.equal(fs.readFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'utf8'), 'doc', 'файл не восстановлен');
+  assert.equal(fs.existsSync(path.join(dataDir, 'cases', 'case-2')), true, 'папка дела не восстановлена');
+  assert.ok(notes.length >= 2, 'расхождения не зафиксированы');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('порядок пакетов стабилен при одинаковом mtime', () => {
+  const userDir = path.join(outdir, 'user-mtime');
+  fs.mkdirSync(userDir, { recursive: true });
+  const article = (title) => ({
+    id: 'same-2',
+    country: 'KZ',
+    code: 'ТК РК',
+    codeShort: 'ТК РК',
+    number: '1',
+    title,
+    text: 'Проверочная норма для равного mtime.'
+  });
+  const stamp = Date.now() / 1000;
+  const time = stamp - 50;
+  const oldName = `0000000001-${Math.round(time * 1000).toString(36)}-old.json`;
+  const newName = `0000000002-${Math.round(stamp * 1000).toString(36)}-new.json`;
+  fs.writeFileSync(path.join(userDir, oldName), JSON.stringify({ articles: [article('Старая редакция')] }), 'utf8');
+  fs.writeFileSync(path.join(userDir, newName), JSON.stringify({ articles: [article('Новая редакция')] }), 'utf8');
+  fs.utimesSync(path.join(userDir, oldName), stamp, stamp);
+  fs.utimesSync(path.join(userDir, newName), stamp, stamp);
+  const laws = makeLaws(userDir);
+  const found = laws.byCountry('KZ').find((item) => item.id === 'same-2');
+  assert.equal(found?.title, 'Новая редакция', 'старая редакция перебила новую при равном mtime');
+});
