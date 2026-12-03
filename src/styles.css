@@ -1713,6 +1713,34 @@ select.input {
   background: rgba(20, 32, 60, 0.28);
 }
 
+.issue-banner {
+  position: fixed;
+  right: 20px;
+  bottom: 26px;
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(480px, 80vw);
+}
+
+.issue-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--glass-strong);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+}
+
+.issue-row span {
+  flex: 1;
+}
+
 .toast {
   position: fixed;
   left: 50%;

@@ -18,6 +18,7 @@ export const en: Dict = {
   'app.buildDev': 'dev build',
   'app.dbRecovered': 'Corrupted data was recovered. Backup: {files}. To restore the old file, close the app and rename the .corrupt copy back.',
   'app.dbBlocked': 'Could not read the data: {files}. The file was not changed — check permissions and restart the app.',
+ 'app.dismiss': 'Dismiss',
 
   'common.cancel': 'Cancel',
 
@@ -105,6 +106,7 @@ export const en: Dict = {
   'settings.keyRemoteWarning': 'The key goes to a third-party server and is stored in plain text in the app settings.',
   'settings.keyLocalHint': 'Local models need no key; it is stored in the settings file and never logged.',
   'settings.keySessionOnly': 'OS encryption is unavailable: the key works only until restart and is not written to disk.',
+ 'settings.keyUnsaved': 'The new key was not saved to disk: it works until restart. Enter it again once OS encryption becomes available.',
   'settings.keyPlaintext': 'The key is stored in the settings file as plain text: enable OS encryption or erase it.',
   'settings.keyUnreadable': 'An encrypted key exists, but the system could not decrypt it — enter the key again.',
   'settings.answerLanguageHint': 'Language of the AI explanations. Law texts and document templates stay in the language of the law.',

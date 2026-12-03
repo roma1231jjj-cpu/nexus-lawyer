@@ -20,6 +20,10 @@ export type LegalCase = {
 
 const now = () => new Date().toISOString();
 
+// path.isAbsolute зависит от ОС: windows-путь C:\... под Linux не абсолютный.
+const isAbsoluteAny = (value: string) => /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]/.test(value);
+const isWindowsPath = (value: string) => /^[A-Za-z]:[\\/]/.test(value);
+
 const clean = (value: unknown, max: number) => String(value ?? '').slice(0, max);
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const safeId = (value: unknown) => clean(value, 64).replace(/[^A-Za-z0-9_-]/g, '');
@@ -72,59 +76,162 @@ export function createCases(
 
   // Пути вложений храним относительно папки данных: перенос userData на
   // другой диск/компьютер не должен ломать открытие файлов.
-  const resolveStored = (target: string) => (path.isAbsolute(target) ? path.resolve(target) : path.resolve(dir, target));
+  const resolveStored = (target: string) => {
+    if (!isAbsoluteAny(target)) return path.resolve(dir, target);
+    // windows-путь под posix осмысленно не разрешается: дальше работаем
+    // со строкой напрямую (миграция и проверки путей)
+    if (isWindowsPath(target) && path.sep !== '\\') return target;
+    return path.resolve(target);
+  };
   const toStored = (target: string) => {
     const full = resolveStored(target);
     const rel = path.relative(dir, full);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return target;
+    if (!rel || rel.startsWith('..') || isAbsoluteAny(rel)) return target;
     return rel.split(path.sep).join('/');
   };
-  // уникальное имя корзины: два удаления в одну миллисекунду или совпадение
-  // имён не должны перезаписать и потерять чужой файл
-  const trashName = () => `.deleting-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
 
-  // аварийные остатки удаления: файл/папка остались под *.deleting-* после сбоя.
-  // Если оригинал на месте — мусор удаляем, если нет — восстанавливаем.
-  const sweepDeleting = () => {
-    const walk = (base: string, depth: number) => {
-      let entries: fs.Dirent[];
+  // приватный каталог временных операций: туда и только туда уходят
+  // переименования при удалении, уборка трогает только его
+  type Tx = { name: string; original: string; kind: 'case' | 'file'; caseId: string };
+  const tmp = () => path.join(dir, 'tmp');
+  const journalFile = () => path.join(tmp(), 'journal.json');
+  const readJournal = (): Tx[] => {
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(journalFile(), 'utf8'));
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter(
+          (tx): tx is Tx =>
+            Boolean(tx) && typeof tx === 'object' &&
+            typeof (tx as Tx).name === 'string' && typeof (tx as Tx).original === 'string' &&
+            typeof (tx as Tx).caseId === 'string' && ((tx as Tx).kind === 'case' || (tx as Tx).kind === 'file')
+        )
+        .map((tx) => ({ name: tx.name, original: tx.original, kind: tx.kind, caseId: tx.caseId }));
+    } catch {
+      return [];
+    }
+  };
+  let journal: Tx[] = readJournal();
+  const saveJournal = () => {
+    fs.mkdirSync(tmp(), { recursive: true });
+    fs.writeFileSync(journalFile(), JSON.stringify(journal, null, 2), 'utf8');
+  };
+  const dropTx = (name: string) => {
+    journal = journal.filter((entry) => entry.name !== name);
+    try {
+      saveJournal();
+    } catch {
+      /* лишняя запись безвредна: уборка решает по состоянию базы */
+    }
+  };
+  // откладываем файл/папку в tmp: каталог создаётся эксклюзивно, поэтому два
+  // удаления в одну миллисекунду не перезаписывают и не теряют чужие данные;
+  // сам объект уходит внутрь каталога под постоянным именем data
+  const park = (original: string, caseId: string, kind: 'case' | 'file') => {
+    fs.mkdirSync(tmp(), { recursive: true });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const name = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+      const container = path.join(tmp(), name);
+      const target = path.join(container, 'data');
       try {
-        entries = fs.readdirSync(base, { withFileTypes: true });
-      } catch {
-        return;
+        fs.mkdirSync(container);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw error;
       }
-      for (const entry of entries) {
-        const full = path.join(base, entry.name);
-        const at = entry.name.indexOf('.deleting-');
-        if (at <= 0) {
-          if (entry.isDirectory() && depth > 0) walk(full, depth - 1);
+      journal.push({ name, original, kind, caseId });
+      try {
+        saveJournal();
+      } catch (error) {
+        journal.pop();
+        try {
+          fs.rmdirSync(container);
+        } catch {
+          /* ignore */
+        }
+        throw error;
+      }
+      try {
+        fs.renameSync(original, target);
+      } catch (error) {
+        journal.pop();
+        try {
+          saveJournal();
+        } catch {
+          /* оригинал на месте, незанесённая запись безвредна */
+        }
+        throw error;
+      }
+      return { name, target };
+    }
+    throw new Error('no unique tmp dir');
+  };
+  // запись всё ещё ссылается на отложенный файл/дело? тогда откат — restore,
+  // иначе база уже обновлена и tmp-копию нужно только удалить
+  const stillReferenced = (tx: Tx) => {
+    const rows = store.read<unknown[]>('cases.json', []);
+    if (!Array.isArray(rows)) return false;
+    return rows.some((row) => {
+      const item = row as Partial<LegalCase>;
+      if (!item || item.id !== tx.caseId) return false;
+      if (tx.kind === 'case') return true;
+      return Array.isArray(item.files) && item.files.some((entry) => resolveStored(String(entry?.path ?? '')) === tx.original);
+    });
+  };
+  const sweep = () => {
+    for (const tx of [...journal]) {
+      const target = path.join(tmp(), tx.name, 'data');
+      try {
+        if (fs.existsSync(tx.original)) {
+          if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
+          dropTx(tx.name);
           continue;
         }
-        const original = path.join(base, entry.name.slice(0, at));
-        try {
-          if (fs.existsSync(original)) {
-            fs.rmSync(full, { recursive: true, force: true });
-            onIssue?.({ file: entry.name, note: 'stale' });
+        if (fs.existsSync(target)) {
+          if (stillReferenced(tx)) {
+            fs.mkdirSync(path.dirname(tx.original), { recursive: true });
+            fs.renameSync(target, tx.original);
+            onIssue?.({ file: tx.original, note: 'restored' });
           } else {
-            fs.renameSync(full, original);
-            onIssue?.({ file: original, note: 'restored' });
+            fs.rmSync(target, { recursive: true, force: true });
+            onIssue?.({ file: tx.original, note: 'stale' });
           }
-        } catch {
-          /* не блокируем запуск: недоубранное останется до следующего старта */
         }
+        dropTx(tx.name);
+      } catch {
+        /* не блокируем запуск: недоубранное останется до следующего старта */
       }
-    };
-    walk(root(), 2);
+    }
+    let orphans: string[];
+    try {
+      orphans = fs.existsSync(tmp()) ? fs.readdirSync(tmp()) : [];
+    } catch {
+      return;
+    }
+    const known = new Set([...journal.map((tx) => tx.name), 'journal.json']);
+    for (const name of orphans) {
+      if (known.has(name)) continue;
+      try {
+        fs.rmSync(path.join(tmp(), name), { recursive: true, force: true });
+      } catch {
+        /* попробуем при следующем старте */
+      }
+    }
   };
-  sweepDeleting();
+  sweep();
 
   // старые вложения хранили абсолютные пути: после переноса базы они указывают
   // мимо. Пробуем найти файл в той же структуре внутри новой папки данных.
   const legacyCandidate = (target: string) => {
-    if (!path.isAbsolute(target)) return null;
-    const marker = /[\\/]cases[\\/]/i.exec(target);
-    if (!marker) return null;
-    const rest = target.slice((marker.index ?? 0) + marker[0].length).split(/[\\/]+/);
+    if (!isAbsoluteAny(target)) return null;
+    // последнее вхождение: сам профиль может лежать в папке cases, тогда
+    // первый маркер указывает мимо настоящей папки дел
+    const marker = /[\\/]cases[\\/]/gi;
+    let found: RegExpExecArray | null = null;
+    let match: RegExpExecArray | null;
+    while ((match = marker.exec(target))) found = match;
+    if (!found) return null;
+    const rest = target.slice(found.index + found[0].length).split(/[\\/]+/);
     const id = rest.shift() ?? '';
     if (!ID_RE.test(id) || !rest.length) return null;
     return path.join(root(), id, ...rest);
@@ -157,7 +264,7 @@ export function createCases(
           ...normalized,
           files: normalized.files.map((entry) => {
             let candidate = toStored(resolveStored(entry.path));
-            if (path.isAbsolute(entry.path)) {
+            if (isAbsoluteAny(entry.path)) {
               const legacy = legacyCandidate(entry.path);
               if (legacy && fs.existsSync(legacy)) {
                 candidate = toStored(legacy);
@@ -215,15 +322,12 @@ export function createCases(
     const items = list();
     const next = items.filter((entry) => entry.id !== id);
     if (next.length === items.length) return { ok: false as const, error: 'not found' };
-    // Папку сначала переименовываем в корзину рядом: если запись базы
+    // Папку сначала переименовываем в приватный tmp: если запись базы
     // упадёт, дело можно вернуть, а не потерять вместе с файлами.
-    const trash = `${folder(id)}${trashName()}`;
-    let parked = false;
+    const exists = fs.existsSync(folder(id));
+    let parked: { name: string; target: string } | null = null;
     try {
-      if (fs.existsSync(folder(id))) {
-        fs.renameSync(folder(id), trash);
-        parked = true;
-      }
+      if (exists) parked = park(folder(id), id, 'case');
     } catch (error) {
       return { ok: false as const, error: error instanceof Error ? error.message : 'files not removed' };
     }
@@ -232,18 +336,21 @@ export function createCases(
     } catch (error) {
       if (parked) {
         try {
-          fs.renameSync(trash, folder(id));
+          fs.renameSync(parked.target, folder(id));
         } catch {
-          /* файлы остались в корзине рядом с делом */
+          /* файлы остались в tmp, запись журнала подскажет при следующем старте */
         }
       }
+      if (parked) dropTx(parked.name);
       return { ok: false as const, error: error instanceof Error ? error.message : 'cases not saved' };
     }
     if (parked) {
+      dropTx(parked.name);
       try {
-        fs.rmSync(trash, { recursive: true, force: true });
+        fs.rmSync(parked.target, { recursive: true, force: true });
+        fs.rmdirSync(path.join(tmp(), parked.name));
       } catch {
-        /* удалим при следующей уборке, запись уже консистентна */
+        /* запись уже консистентна: остаток уберёт уборка, без восстановления */
       }
     }
     return { ok: true as const };
@@ -336,14 +443,11 @@ export function createCases(
     const casePath = path.resolve(folder(id));
     if (full !== casePath && !full.startsWith(casePath + path.sep)) return { ok: false as const, error: 'outside' };
     if (fs.existsSync(full) && !insideReal(full, folder(id))) return { ok: false as const, error: 'outside' };
-    // Файл откладываем рядом: если база не запишется, вернём его на место.
-    const trash = `${full}${trashName()}`;
-    let parked = false;
+    // Файл откладываем в приватный tmp: если база не запишется, вернём его на место.
+    const exists = fs.existsSync(full);
+    let parked: { name: string; target: string } | null = null;
     try {
-      if (fs.existsSync(full)) {
-        fs.renameSync(full, trash);
-        parked = true;
-      }
+      if (exists) parked = park(full, id, 'file');
     } catch (error) {
       return { ok: false as const, error: error instanceof Error ? error.message : 'file not removed' };
     }
@@ -355,18 +459,21 @@ export function createCases(
     } catch (error) {
       if (parked) {
         try {
-          fs.renameSync(trash, full);
+          fs.renameSync(parked.target, full);
         } catch {
-          /* отложенный файл остаётся рядом, данные не потеряны */
+          /* отложенный файл остаётся в tmp, данные не потеряны */
         }
+        dropTx(parked.name);
       }
       return { ok: false as const, error: error instanceof Error ? error.message : 'cases not saved' };
     }
     if (parked) {
+      dropTx(parked.name);
       try {
-        fs.rmSync(trash, { force: true });
+        fs.rmSync(parked.target, { force: true });
+        fs.rmdirSync(path.join(tmp(), parked.name));
       } catch {
-        /* удалим при следующей уборке */
+        /* запись уже консистентна: остаток уберёт уборка, без восстановления */
       }
     }
     return { ok: true as const, item };

@@ -63,7 +63,7 @@ export function createMockApi(): Api {
   return {
     info: async () => ({ version: '1.0.0', platform: 'web', userData: 'browser preview', packaged: false, shots: false, electron: 'web', repo: { owner: 'roma1231jjj-cpu', repo: 'nexus-lawyer' }, warnings: [] }),
     getSettings: async () => settings,
-    keyInfo: async () => ({ encryption: false, persisted: settings.apiKey ? 'plaintext' : 'none', inMemory: Boolean(settings.apiKey) }),
+    keyInfo: async () => ({ encryption: false, persisted: settings.apiKey ? 'plaintext' : 'none', inMemory: Boolean(settings.apiKey), unsaved: false }),
     saveSettings: async (patch) => {
       settings = { ...settings, ...patch };
       writeJson(SETTINGS_KEY, settings);
@@ -131,7 +131,8 @@ export function createMockApi(): Api {
       writeJson(CASES_KEY, cases);
       return { ok: true };
     },
-    pickCaseFiles: async () => ({ ok: true, canceled: true, paths: [] }),
+    pickCaseFiles: async () => ({ ok: true, canceled: true, paths: [], token: '' }),
+    revokePick: async () => true,
     attach: async (id) => {
       const found = cases.find((entry) => entry.id === id);
       return { ok: Boolean(found), files: found?.files ?? [], item: found, canceled: false };

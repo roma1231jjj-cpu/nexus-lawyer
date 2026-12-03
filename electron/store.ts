@@ -129,6 +129,8 @@ export function createStore(dir: string, onIssue?: IssueListener) {
       : 'none';
   // открытая копия могла остаться рядом с apiKeyEnc после сбоя миграции
   let plaintextOnDisk = typeof raw.apiKey === 'string' && Boolean(raw.apiKey);
+  // ключ в памяти отличается от сохранённого: новый ключ не записан на диск
+  let keyUnsaved = false;
 
   /** До ready safeStorage недоступен: пробуем позже, блок не теряем. */
   const unlock = () => {
@@ -166,7 +168,8 @@ export function createStore(dir: string, onIssue?: IssueListener) {
         keyEncrypted,
         keyPersisted,
         plaintextOnDisk,
-        decodeTried
+        decodeTried,
+        keyUnsaved
       };
       const encrypt = () => {
         next.pendingEnc = safeStorage.encryptString(next.apiKey).toString('base64');
@@ -176,6 +179,7 @@ export function createStore(dir: string, onIssue?: IssueListener) {
         next.keyPersisted = 'encrypted';
         next.plaintextOnDisk = false;
         next.decodeTried = true;
+        next.keyUnsaved = false;
       };
       const sessionOnly = () => {
         delete stored.apiKey;
@@ -185,6 +189,7 @@ export function createStore(dir: string, onIssue?: IssueListener) {
         next.keyPersisted = 'none';
         next.plaintextOnDisk = false;
         next.decodeTried = true;
+        next.keyUnsaved = false;
       };
       // шифрование недоступно, но ключ уже лежит на диске: сохраняем то,
       // что есть, не стирая и не подменяя его
@@ -212,6 +217,7 @@ export function createStore(dir: string, onIssue?: IssueListener) {
           next.keyPersisted = 'none';
           next.plaintextOnDisk = false;
           next.decodeTried = true;
+          next.keyUnsaved = false;
         } else if (canEncrypt()) {
           try {
             encrypt();
@@ -222,6 +228,8 @@ export function createStore(dir: string, onIssue?: IssueListener) {
           // явная смена ключа при недоступном шифровании: старый блок на диске
           // не стираем, чтобы не терять сохранённый ключ вместе с сохранением темы
           keepAsIs();
+          // старый зашифрованный блок остался на диске, новый ключ — только в памяти
+          next.keyUnsaved = keyPersisted === 'encrypted';
         } else {
           sessionOnly();
         }
@@ -261,6 +269,7 @@ export function createStore(dir: string, onIssue?: IssueListener) {
       keyPersisted = next.keyPersisted;
       plaintextOnDisk = next.plaintextOnDisk;
       decodeTried = next.decodeTried;
+      keyUnsaved = next.keyUnsaved;
       return settings;
     },
     /** Одноразовая миграция ключа из старого settings.json после app.ready. */
@@ -296,17 +305,8 @@ export function createStore(dir: string, onIssue?: IssueListener) {
         return;
       }
       if (!canEncrypt()) {
-        // старый открытый ключ убираем с диска, оставляя его в памяти
-        try {
-          const stored: StoredSettings = { ...settings };
-          delete stored.apiKey;
-          delete stored.apiKeyEnc;
-          write('settings.json', stored);
-          keyPersisted = 'none';
-          plaintextOnDisk = false;
-        } catch {
-          /* запись не удалась: при следующем сохранении попробуем снова */
-        }
+        // шифрование недоступно: открытый ключ оставляем на диске как есть —
+        // удаление потеряло бы его при закрытии приложения
         return;
       }
       try {
@@ -321,7 +321,7 @@ export function createStore(dir: string, onIssue?: IssueListener) {
       }
     },
     keyInfo() {
-      return { encryption: canEncrypt(), persisted: keyPersisted, inMemory: Boolean(settings.apiKey) };
+      return { encryption: canEncrypt(), persisted: keyPersisted, inMemory: Boolean(settings.apiKey), unsaved: keyUnsaved };
     },
     takeIssues() {
       return issues.splice(0, issues.length);

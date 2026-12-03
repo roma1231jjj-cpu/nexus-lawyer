@@ -31,7 +31,7 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
   const [probe, setProbe] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState(settings);
-  const [keyState, setKeyState] = useState<{ encryption: boolean; persisted: 'encrypted' | 'plaintext' | 'none'; inMemory: boolean } | null>(null);
+  const [keyState, setKeyState] = useState<{ encryption: boolean; persisted: 'encrypted' | 'plaintext' | 'none'; inMemory: boolean; unsaved?: boolean } | null>(null);
 
   useEffect(() => {
     api.keyInfo().then(setKeyState).catch(() => undefined);
@@ -150,6 +150,9 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
             <div className="hint-line">{remoteWithKey ? t('settings.keyRemoteWarning') : t('settings.keyLocalHint')}</div>
             {keyState && keyState.inMemory && keyState.persisted === 'none' && (
               <div className="hint-line" style={{ color: 'var(--warn, #b8860b)' }}>{t('settings.keySessionOnly')}</div>
+            )}
+            {keyState?.unsaved && keyState.inMemory && (
+              <div className="hint-line" style={{ color: 'var(--warn, #b8860b)' }}>{t('settings.keyUnsaved')}</div>
             )}
             {keyState?.persisted === 'plaintext' && (
               <div className="hint-line" style={{ color: 'var(--warn, #b8860b)' }}>{t('settings.keyPlaintext')}</div>

@@ -110,7 +110,7 @@ export type Api = {
   info(): Promise<{ version: string; platform: string; userData: string; packaged: boolean; build?: 'dev' | 'portable' | 'unpacked' | 'installer'; shots?: boolean; electron: string; repo: { owner: string; repo: string }; warnings?: { file: string; backup?: string; blocked?: boolean; note?: string }[] }>;
   getSettings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
-  keyInfo(): Promise<{ encryption: boolean; persisted: 'encrypted' | 'plaintext' | 'none'; inMemory: boolean }>;
+  keyInfo(): Promise<{ encryption: boolean; persisted: 'encrypted' | 'plaintext' | 'none'; inMemory: boolean; unsaved?: boolean }>;
   models(settings?: Settings): Promise<{ models: string[]; ok: boolean; error?: string }>;
   chat(payload: { requestId: string; messages: { role: string; content: string }[]; query: string; country: string; sources?: boolean }): Promise<{ text: string; sources: Source[]; error?: string; mode: 'ai' | 'offline'; cancelled?: boolean }>;
   stop(requestId: string): Promise<boolean>;
@@ -128,8 +128,9 @@ export type Api = {
   saveCase(item: LegalCase): Promise<{ ok: boolean; item?: LegalCase; error?: string; current?: LegalCase }>;
   deleteCase(id: string): Promise<{ ok: boolean; error?: string }>;
   caseNote(id: string, text: string): Promise<{ ok: boolean; item?: LegalCase; error?: string }>;
-  pickCaseFiles(): Promise<{ ok: boolean; canceled: boolean; paths: string[] }>;
-  attach(id: string, paths?: string[]): Promise<{ ok: boolean; files: CaseFile[]; canceled?: boolean; error?: string; item?: LegalCase }>;
+  pickCaseFiles(): Promise<{ ok: boolean; canceled: boolean; paths: string[]; token: string }>;
+  revokePick(token: string): Promise<boolean>;
+  attach(id: string, paths?: string[], token?: string): Promise<{ ok: boolean; files: CaseFile[]; canceled?: boolean; error?: string; item?: LegalCase }>;
   removeCaseFile(id: string, target: string): Promise<{ ok: boolean; item?: LegalCase; error?: string; warning?: string }>;
   openFile(target: string): Promise<{ ok: boolean; error?: string }>;
   revealCase(id: string): Promise<{ ok: boolean; error?: string }>;
@@ -161,3 +162,5 @@ declare global {
 export const api: Api = window.nexus ?? createMockApi();
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
+
+export type AppIssue = { file: string; backup?: string; blocked?: boolean; note?: string };

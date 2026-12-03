@@ -224,7 +224,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
     // Сначала выбираем файлы и только потом сохраняем карточку. Отмена
     // диалога больше не фиксирует черновик, а выбранные файлы не теряются.
     const pickId = draftRef.current.id;
-    let chosen: { ok: boolean; canceled: boolean; paths: string[] } | null = null;
+    let chosen: { ok: boolean; canceled: boolean; paths: string[]; token: string } | null = null;
     try {
       chosen = await api.pickCaseFiles();
     } catch {
@@ -239,6 +239,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
     if (draftRef.current.id !== pickId) {
       // карточка переключилась, пока был открыт диалог: слепой снимок
       // старой карточки не сохраняем и файлы в неё не прикрепляем
+      void api.revokePick?.(chosen.token);
       setFlash(t('cases.attachNeedSave'));
       return;
     }
@@ -247,18 +248,24 @@ export default function CasesView({ cases, country, onChange }: Props) {
     if (dirtyRef.current || !casesRef.current.some((item) => item.id === id)) {
       const result = await save();
       if (!result) {
+        // сохранение не удалось: выбор отзываем, пути не остаются висеть
+        void api.revokePick?.(chosen.token);
         setFlash(t('cases.attachNeedSave'));
         return;
       }
       id = result.id;
     }
-    if (draftRef.current.id !== id) return;
+    if (draftRef.current.id !== id) {
+      void api.revokePick?.(chosen.token);
+      return;
+    }
     const beforeAttach = draftRef.current;
     const wasDirty = dirtyRef.current;
     try {
-      const result = await api.attach(id, chosen.paths);
+      const result = await api.attach(id, chosen.paths, chosen.token);
       if (result.canceled) return;
       if (!result.ok) {
+        void api.revokePick?.(chosen.token);
         setFlash(result.error?.includes('limit') ? t('cases.limitReached') : result.error ?? t('cases.attachNeedSave'));
         return;
       }
@@ -279,6 +286,7 @@ export default function CasesView({ cases, country, onChange }: Props) {
       else clearDraft();
       await onChange();
     } catch {
+      void api.revokePick?.(chosen.token);
       setFlash(t('cases.attachNeedSave'));
     }
   };
@@ -354,9 +362,13 @@ export default function CasesView({ cases, country, onChange }: Props) {
         return;
       }
       const latest = draftRef.current;
+      // сливаем по id заметок: серверные замещают совпавшие, локальные
+      // (добавленные во время запроса) остаются в конце списка
+      const serverById = new Map(result.item.notes.map((item) => [item.id, item]));
+      const localExtras = latest.notes.filter((item) => !serverById.has(item.id));
       const next = {
         ...latest,
-        notes: latest.notes === baseNotes ? result.item.notes : latest.notes,
+        notes: latest.notes === baseNotes ? result.item.notes : [...result.item.notes, ...localExtras],
         version: result.item.version,
         updatedAt: result.item.updatedAt
       };

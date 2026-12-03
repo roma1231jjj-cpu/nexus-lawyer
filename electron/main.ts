@@ -23,6 +23,9 @@ const reportIssue = (issue: { file: string; backup?: string; blocked?: boolean; 
   send('store:issues', issue);
 };
 let store = createStore(app.getPath('userData'), reportIssue);
+// trNow должен быть готов до createCases(): sweep выполняется прямо при
+// создании и может отдать issue до того, как модуль дошёл до объявления ниже
+const trNow = (key: Parameters<typeof tr>[1], vars?: Record<string, string | number>) => tr(resolveLang(store.getSettings().language), key, vars);
 let laws = createLaws(
   path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'laws'),
   path.join(app.getPath('userData'), 'laws-user')
@@ -41,21 +44,50 @@ let updater = createUpdater(
   () => resolveLang(store.getSettings().language)
 );
 
-const trNow = (key: Parameters<typeof tr>[1], vars?: Record<string, string | number>) => tr(resolveLang(store.getSettings().language), key, vars);
 
 // пути вложений принимаем только из только что завершённого диалога выбора:
 // renderer не должен уметь скопировать в дело произвольный читаемый файл
-const pendingPicks = new Map<string, number>();
-const rememberPick = (paths: string[]) => {
-  const now = Date.now();
-  for (const [old, stamp] of pendingPicks) if (now - stamp > 10 * 60 * 1000) pendingPicks.delete(old);
-  for (const item of paths) pendingPicks.set(item, now);
+// токен одноразовый, привязан к операции выбора, проверяет TTL при использовании
+const PICK_TTL = 10 * 60 * 1000;
+const pendingPicks = new Map<string, { paths: string[]; stamp: number }>();
+const prunePicks = () => {
+  const stamp = Date.now();
+  for (const [token, pick] of pendingPicks) if (stamp - pick.stamp > PICK_TTL) pendingPicks.delete(token);
 };
-const takePickedPaths = (sources: unknown[]) => {
-  const allowed = sources.filter((item) => typeof item === 'string' && pendingPicks.has(item)) as string[];
+const rememberPick = (paths: string[]) => {
+  prunePicks();
+  const token = crypto.randomUUID();
+  pendingPicks.set(token, { paths, stamp: Date.now() });
+  return token;
+};
+const takePickedPaths = (token: unknown, sources: unknown[]) => {
+  prunePicks();
+  const key = typeof token === 'string' ? token : '';
+  const pick = key ? pendingPicks.get(key) : undefined;
+  if (!pick) return null;
+  const allowed = sources.filter((item) => typeof item === 'string' && pick.paths.includes(item)) as string[];
   if (!allowed.length || allowed.length !== sources.length) return null;
-  for (const item of allowed) pendingPicks.delete(item);
+  pendingPicks.delete(key);
   return allowed;
+};
+const revokePick = (token: unknown) => {
+  if (typeof token === 'string') pendingPicks.delete(token);
+};
+// монотонный счётчик в файле: Date.now() может совпасть у нескольких пакетов
+const nextImportSeq = (file: string) => {
+  let seq = 0;
+  try {
+    seq = Number.parseInt(fs.readFileSync(file, 'utf8').trim(), 10) || 0;
+  } catch {
+    seq = 0;
+  }
+  seq += 1;
+  try {
+    fs.writeFileSync(file, String(seq), 'utf8');
+  } catch {
+    /* счётчик только усиливает уникальность имени */
+  }
+  return seq;
 };
 
 const overlayColors: Record<string, { color: string; symbolColor: string }> = {
@@ -351,9 +383,11 @@ function registerIpc() {
           files.push({ name: base, added: 0, skipped: 0, errors: outcome.errors.length ? outcome.errors : ['нет статей'] });
           continue;
         }
-        // имя пакета уникально: содержимое + время, два файла с одним basename не перетираются
+        // имя пакета уникально и монотонно: содержимое + время + счётчик, два
+        // пакета в одну миллисекунду не сортируются по алфавиту и не перетираются
         const stamp = crypto.createHash('sha1').update(raw).digest('hex').slice(0, 10);
-        const target = path.join(dir, `${stamp}-${Date.now().toString(36)}-${base}`);
+        const seq = nextImportSeq(path.join(app.getPath('userData'), 'import.seq'));
+        const target = path.join(dir, `${stamp}-${Date.now().toString(36)}-${seq.toString(36)}-${base}`);
         fs.writeFileSync(target, JSON.stringify(pack, null, 2), 'utf8');
         imported += outcome.added;
         skipped += outcome.skipped;
@@ -378,23 +412,27 @@ function registerIpc() {
       title: trNow('dialog.attachTitle'),
       properties: ['openFile', 'multiSelections']
     });
-    if (!result.canceled) rememberPick(result.filePaths);
-    return { ok: true, canceled: result.canceled, paths: result.canceled ? [] : result.filePaths };
+    const token = result.canceled ? '' : rememberPick(result.filePaths);
+    return { ok: true, canceled: result.canceled, paths: result.canceled ? [] : result.filePaths, token };
   });
-  ipcMain.handle('cases:attach', async (_event, id: string, sources?: string[]) => {
+  ipcMain.handle('cases:pick-revoke', (_event, token: unknown) => {
+    revokePick(token);
+    return true;
+  });
+  ipcMain.handle('cases:attach', async (_event, id: string, sources?: string[], token?: string) => {
     const item = cases.list().find((entry) => entry.id === id);
     if (!item) return { ok: false, error: 'not found', files: [] };
     // Выбор файлов отделён от сохранения карточки: отмена диалога больше не
     // фиксирует черновик. Произвольные пути отклоняем — копировать в дело
-    // можно только то, что пользователь выбрал через диалог.
+    // можно только то, что пользователь выбрал через диалог и подтвердил
+    // одноразовым токеном.
     let paths: string[];
     if (Array.isArray(sources)) {
-      const allowed = takePickedPaths(sources);
+      const allowed = takePickedPaths(token, sources);
       if (!allowed) return { ok: false, error: 'paths not picked', files: item.files };
       paths = allowed;
     } else {
       const result = await dialog.showOpenDialog(win!, { title: trNow('dialog.attachTitle'), properties: ['openFile', 'multiSelections'] });
-      if (!result.canceled) rememberPick(result.filePaths);
       paths = result.canceled ? [] : result.filePaths;
     }
     if (!paths.length) return { ok: true, files: item.files, canceled: true };

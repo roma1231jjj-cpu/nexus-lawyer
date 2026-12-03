@@ -314,19 +314,24 @@ export function createLaws(bundledDir: string, userFile: string) {
     // при равенстве — имя (стабильно, без зависимости от файловой системы).
     if (replace) {
       names.sort((a, b) => {
-        const time = (name: string) => {
-          const match = /^([0-9a-f]{10})-([0-9a-z]+)-/.exec(name);
+        // время + монотонный счётчик из имени импорта: Date.now() может
+        // совпасть у нескольких пакетов, счётчик разруливает порядок
+        const meta = (name: string) => {
+          const match = /^([0-9a-f]{10})-([0-9a-z]+)-([0-9a-z]+)-/.exec(name);
           if (match) {
             const stamp = Number.parseInt(match[2], 36);
-            if (Number.isFinite(stamp) && stamp > 0) return stamp;
+            const seq = Number.parseInt(match[3], 36);
+            if (Number.isFinite(stamp) && stamp > 0) return { stamp, seq };
           }
           try {
-            return fs.statSync(path.join(dir, name)).mtimeMs;
+            return { stamp: fs.statSync(path.join(dir, name)).mtimeMs, seq: 0 };
           } catch {
-            return 0;
+            return { stamp: 0, seq: 0 };
           }
         };
-        return time(a) - time(b) || a.localeCompare(b);
+        const left = meta(a);
+        const right = meta(b);
+        return left.stamp - right.stamp || left.seq - right.seq || a.localeCompare(b);
       });
     }
     for (const name of names) {

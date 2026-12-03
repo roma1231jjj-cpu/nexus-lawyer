@@ -9,6 +9,7 @@ import UpdatesView from './views/UpdatesView';
 import SettingsView from './views/SettingsView';
 import { countryLabel, formatDate, setLang, useDemo, useLang, useT } from './i18n';
 import type { Lang } from './i18n';
+import { dismissIssue, mergeIssues, issueKind, issueKey, type AppIssue } from './issues';
 
 export type ViewId = 'chat' | 'laws' | 'documents' | 'cases' | 'updates' | 'settings';
 
@@ -54,6 +55,7 @@ export default function App() {
   const [pendingSave, setPendingSave] = useState<ChatMessage | null>(null);
   const [saveTarget, setSaveTarget] = useState('');
   const [toast, setToast] = useState<string | null>(null);
+  const [issues, setIssues] = useState<AppIssue[]>([]);
   const [draft, setDraft] = useState('');
   const requestRef = useRef<string | null>(null);
   const generationRef = useRef(0);
@@ -117,20 +119,7 @@ export default function App() {
       setCases(list);
       setInfo(appInfo);
       setUpdate(status);
-      if (appInfo?.warnings?.length) {
-        const noted = appInfo.warnings.filter((item) => item.note);
-        const blocked = appInfo.warnings.filter((item) => item.blocked);
-        const recovered = appInfo.warnings.filter((item) => !item.note && !item.blocked);
-        setToast(
-          noted.length
-            ? noted.map((item) => item.note).join(' ')
-            : blocked.length
-              ? t('app.dbBlocked', { files: blocked.map((item) => item.file).join(', ') })
-              : recovered.length
-                ? t('app.dbRecovered', { files: recovered.map((item) => item.backup ?? item.file).join(', ') })
-                : null
-        );
-      }
+      if (appInfo?.warnings?.length) setIssues(mergeIssues([], appInfo.warnings));
       const historyList = Array.isArray(history) ? history : (history?.messages ?? []);
       if (!Array.isArray(history) && history && !historyWarnedRef.current) {
         if (history.dropped > 0) {
@@ -164,15 +153,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // события собираются и дедуплицируются по (тип, ключ), а не затирают друг друга
     const offIssues = api.onIssues?.((issue) => {
       if (!issue) return;
-      setToast(
-        issue.note
-          ? issue.note
-          : issue.blocked
-            ? t('app.dbBlocked', { files: issue.file })
-            : t('app.dbRecovered', { files: issue.backup ?? issue.file })
-      );
+      setIssues((prev) => mergeIssues(prev, [issue]));
     }) ?? (() => () => undefined);
     const offChunk = api.onChunk(({ requestId, delta }) => {
       if (requestRef.current !== requestId) return;
@@ -688,6 +672,25 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {issues.length > 0 && (
+        <div className="issue-banner" role="alert">
+          {issues.map((issue) => (
+            <div className="issue-row" key={issueKey(issue)}>
+              <span>
+                {issueKind(issue) === 'note'
+                  ? issue.note
+                  : issueKind(issue) === 'blocked'
+                    ? t('app.dbBlocked', { files: issue.file })
+                    : t('app.dbRecovered', { files: issue.backup ?? issue.file })}
+              </span>
+              <button className="mini-btn" aria-label={t('app.dismiss')} onClick={() => setIssues((prev) => dismissIssue(prev, issue))}>
+                ✕
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
