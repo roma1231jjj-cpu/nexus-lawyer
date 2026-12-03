@@ -56,13 +56,24 @@ An honest list of what the app deliberately does **not** do:
 
 The full roadmap lives in `docs/TODO.md`.
 
+## What's new in 1.0.10
+
+Re-audit fixes for security and data handling:
+
+- Attachments are no longer wiped by the background cleanup: before cleaning, files are checked against the owning case, the deletion transaction log lives in a private tmp directory, and only unfinished transactions get restored.
+- Recovery transaction log: an interrupted deletion or migration rolls back on the next launch, and the fact of recovery is shown in the interface.
+- If system encryption is unavailable, a new API key is not silently written to disk: Settings show the honest “key not saved” status, and the old unencrypted key is removed.
+- Attaching files to a case goes through one-time pick tokens with a 10-minute TTL and revocation: a file can only be attached right after it was chosen in the dialog.
+- Note merge by ID and warning deduplication: repeated database errors do not flood the interface, and a version conflict never overwrites the text.
+- Path migration understands both slash styles and the final `/cases/` layout: old attachments open after moving the database between Windows, macOS and Linux.
+
 ## Install
 
 | Format | File | Folder |
 |---|---|---|
-| Portable exe | `nexus-lawyer-1.0.7-portable.exe` | `release-portable-exe/` |
-| Portable zip | `nexus-lawyer-1.0.7-portable.zip` | `release-portable-zip/` |
-| NSIS installer | `nexus-lawyer-setup-1.0.7.exe` | `release-installer/` |
+| Portable exe | `nexus-lawyer-1.0.10-portable.exe` | `release-portable-exe/` |
+| Portable zip | `nexus-lawyer-1.0.10-portable.zip` | `release-portable-zip/` |
+| NSIS installer | `nexus-lawyer-setup-1.0.10.exe` | `release-installer/` |
 
 The portable builds only need to be unpacked and run — they do not touch the registry. The installer puts the app into the user profile (no administrator rights), creates shortcuts and supports auto-updates.
 
