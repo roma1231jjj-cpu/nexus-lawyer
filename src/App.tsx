@@ -470,7 +470,8 @@ export default function App() {
         <div className="main">
           <div className="titlebar"><span className="tb-dot" /><span className="tb-title">{t('app.name')}</span></div>
           <div className="page">
-            <div className="empty">{t('app.loading')}</div>
+            <div className="skel-card"><div className="skel" style={{ width: '35%' }} /><div className="skel w80" /><div className="skel w45" /></div>
+            <div className="skel-card" style={{ marginTop: 12 }}><div className="skel w80" /><div className="skel w45" /><div className="skel block" /></div>
           </div>
         </div>
       </div>

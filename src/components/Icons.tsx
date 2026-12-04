@@ -6,7 +6,7 @@ const base = (size = 18) => ({
   viewBox: '0 0 24 24',
   fill: 'none',
   stroke: 'currentColor',
-  strokeWidth: 1.6,
+  strokeWidth: 1.5,
   strokeLinecap: 'round' as const,
   strokeLinejoin: 'round' as const
 });
@@ -120,18 +120,10 @@ export const IconSpark = ({ size, className }: IconProps) => (
 );
 
 export const Logo = ({ size = 34 }: IconProps) => (
-  <svg width={size} height={size} viewBox="0 0 48 48" fill="none">
-    <defs>
-      <linearGradient id="nexusLogo" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
-        <stop stopColor="#b58bff" />
-        <stop offset="0.55" stopColor="#8a5cf6" />
-        <stop offset="1" stopColor="#4c3bd6" />
-      </linearGradient>
-    </defs>
-    <rect x="1.5" y="1.5" width="45" height="45" rx="13" fill="url(#nexusLogo)" opacity="0.16" />
-    <rect x="1.5" y="1.5" width="45" height="45" rx="13" stroke="url(#nexusLogo)" strokeWidth="1.4" opacity="0.65" />
-    <path d="M24 9v27M15 36h18M12 15h24" stroke="url(#nexusLogo)" strokeWidth="2" strokeLinecap="round" />
-    <path d="M16 15 12.5 23.5h7L16 15ZM32 15l-3.5 8.5h7L32 15Z" stroke="url(#nexusLogo)" strokeWidth="1.6" strokeLinejoin="round" />
-    <path d="M12 23.5a4 4 0 0 0 7 0M29 23.5a4 4 0 0 0 7 0" stroke="url(#nexusLogo)" strokeWidth="1.6" />
+  <svg width={size} height={size} viewBox="0 0 48 48" fill="none" stroke="currentColor">
+    <rect x="1.5" y="1.5" width="45" height="45" rx="10" stroke="currentColor" strokeWidth="1.5" opacity="0.5" />
+    <path d="M24 9v27M15 36h18M12 15h24" strokeWidth="2" strokeLinecap="round" />
+    <path d="M16 15 12.5 23.5h7L16 15ZM32 15l-3.5 8.5h7L32 15Z" strokeWidth="1.5" strokeLinejoin="round" />
+    <path d="M12 23.5a4 4 0 0 0 7 0M29 23.5a4 4 0 0 0 7 0" strokeWidth="1.5" />
   </svg>
 );

@@ -311,8 +311,8 @@ export default function DocsView({ country, demo }: Props) {
               {foreign && (
                 <div className="note" style={{ marginBottom: 12 }}>
                   {ru
-                    ? `Пока есть шаблоны только для РФ. Ваша страна: ${countryLabel(userCountry, userCountry, lang)} — для другой юрисдикции это не документ, спросите в чате.`
-                    : `Templates exist for Russia only. Your country: ${countryLabel(userCountry, userCountry, lang)} — for another jurisdiction this is not a valid document, ask in chat.`}
+                    ? `Пока есть шаблоны только для РФ. Ваша страна: ${countryLabel(userCountry, userCountry, lang)}. Для другой юрисдикции это не документ, спросите в чате.`
+                    : `Templates exist for Russia only. Your country: ${countryLabel(userCountry, userCountry, lang)}. For another jurisdiction this is not a valid document, ask in chat.`}
                   <div className="row" style={{ marginTop: 10, gap: 10, alignItems: 'flex-start' }}>
                     <button
                       className={`switch ${rfConfirmed ? 'on' : ''}`}
@@ -356,7 +356,7 @@ export default function DocsView({ country, demo }: Props) {
               {active.attachments.length > 0 && (
                 <div style={{ marginTop: 14 }}>
                   <div className="hint-line" style={{ marginBottom: 8 }}>
-                    {ru ? 'Приложения — только отмеченное попадёт в документ.' : 'Attachments — only ticked items appear in the document.'}
+                    {ru ? 'Приложения: только отмеченное попадёт в документ.' : 'Attachments: only ticked items appear in the document.'}
                   </div>
                   <div className="form-grid" style={{ gap: 10 }}>
                     {active.attachments.map((item) => (

@@ -285,7 +285,7 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
             <button className="btn ghost sm hint" onClick={() => api.openDataFolder()}>{t('settings.openFolder')}</button>
           </div>
           <div className="row" style={{ flexWrap: 'wrap', gap: 18 }}>
-            <div className="tiny dim">{t('settings.dataPath')} <b className="path">{info?.userData || '—'}</b></div>
+            <div className="tiny dim">{t('settings.dataPath')} <b className="path">{info?.userData}</b></div>
             <div className="tiny dim">{t('settings.version')} <b>{info?.version}</b> · Electron <b>{info?.electron}</b> · {info?.packaged ? t('settings.packaged') : t('app.buildDev')}</div>
           </div>
           <div className="divider" />

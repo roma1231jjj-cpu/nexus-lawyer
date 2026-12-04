@@ -130,7 +130,7 @@ export default function ChatView({
                         <div className="source-row" key={source.id}>
                           <span className="source-idx">[{index + 1}]</span>
                           <span>
-                            <b>{source.code}, {source.number}</b> — {source.title}
+                            <b>{source.code}, {source.number}</b>. {source.title}
                           </span>
                         </div>
                       ))}

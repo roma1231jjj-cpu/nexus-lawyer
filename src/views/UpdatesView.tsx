@@ -82,8 +82,8 @@ export default function UpdatesView({ info, settings, update, setUpdate }: Props
             </div>
             <div className="muted" style={{ marginTop: 8, fontSize: 13 }}>
               {t(stageKeys[update.stage])}
-              {update.version && update.stage === 'available' ? ` — ${update.version}` : ''}
-              {update.message && update.stage !== 'checking' && update.stage !== 'available' ? ` — ${update.message}` : ''}
+              {update.version && update.stage === 'available' ? `, ${update.version}` : ''}
+              {update.message && update.stage !== 'checking' && update.stage !== 'available' ? `, ${update.message}` : ''}
             </div>
             {update.stage === 'downloading' && (
               <div className="progress">
