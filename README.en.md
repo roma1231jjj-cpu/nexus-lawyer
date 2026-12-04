@@ -10,7 +10,7 @@ The interface is bilingual — Russian and English, switching is instant and nee
 
 | English interface | Русский интерфейс |
 |---|---|
-Three themes, the same across every Nexus app: Midnight (black + violet), Ivory (white + blue), Aurum (dark + gold). Screenshots show the English interface.
+Three themes, the same across every Nexus app: Midnight (near-black + amber), Ivory (warm white + amber), Aurum (dark + amber). Screenshots show the English interface.
 
 | Midnight | Ivory | Aurum |
 |---|---|---|
@@ -34,7 +34,7 @@ Three themes, the same across every Nexus app: Midnight (black + violet), Ivory 
 - **Laws.** 16 countries, 228 norms: the Russian Constitution, civil, labour, criminal, administrative, housing, family, tax and procedural codes, consumer protection, BGB, Code civil, UCC, Limitation Act, Codice civile, Código Civil, KC, TBK, the civil codes of Kazakhstan, Belarus, Ukraine and China, Minpō, UAE and Indian law. The default country is “All countries”, so search covers the whole database rather than only Russia. Your own JSON packs are imported with schema validation, and the pack list can be reviewed and cleaned up.
 - **Documents.** Six templates: pre-trial claim, court order application, labour application, consumer claim, lease agreement, power of attorney. Nothing is invented: an empty field stays as a “укажите” marker, and export buttons stay disabled until the required data is there. Amounts (`85 000`, `85,50`, `1 234 567,89`), dates, tax IDs, bank account and BIC are validated. Export to `.txt`, `.md`, `.rtf`.
 - **Cases.** Cards with client, status, notes and attachments. An unsaved draft survives switching sections and a version conflict never overwrites your edits. Everything stays local in `%APPDATA%\Nexus-Юрист`.
-- **Three themes.** Midnight (black + violet), Ivory (white + blue), Aurum (graphite + gold). Glassmorphism, no generic AI-looking default.
+- **Three themes.** Midnight (near-black + amber), Ivory (warm white), Aurum (dark + amber). Flat panels with hairline borders, no generic AI-looking default.
 - **Model of your choice.** Ollama, llama.cpp, Ada 4B (127.0.0.1:8090), Nexus-Harness (:8848) or any OpenAI-compatible API, cloud included.
 
 ## Security and data
@@ -56,6 +56,14 @@ An honest list of what the app deliberately does **not** do:
 
 The full roadmap lives in `docs/TODO.md`.
 
+## What's new in 1.0.11
+
+Design system v2:
+
+- Amber accent everywhere (#E8A33D on near-black #0B0C0E, #9A650D on warm light #F6F4EF); the "AI violet" #8B5CF6 is gone from all themes.
+- Glass and glow backgrounds removed: flat panels with hairline borders, radii 4–12, skeleton loading instead of spinners, keyboard focus outlines, 1.5px-stroke icons.
+- Copy without em dashes in the ru/en locales.
+
 ## What's new in 1.0.10
 
 Re-audit fixes for security and data handling:
@@ -71,9 +79,9 @@ Re-audit fixes for security and data handling:
 
 | Format | File | Folder |
 |---|---|---|
-| Portable exe | `nexus-lawyer-1.0.10-portable.exe` | `release-portable-exe/` |
-| Portable zip | `nexus-lawyer-1.0.10-portable.zip` | `release-portable-zip/` |
-| NSIS installer | `nexus-lawyer-setup-1.0.10.exe` | `release-installer/` |
+| Portable exe | `nexus-lawyer-1.0.11-portable.exe` | `release-portable-exe/` |
+| Portable zip | `nexus-lawyer-1.0.11-portable.zip` | `release-portable-zip/` |
+| NSIS installer | `nexus-lawyer-setup-1.0.11.exe` | `release-installer/` |
 
 The portable builds only need to be unpacked and run — they do not touch the registry. The installer puts the app into the user profile (no administrator rights), creates shortcuts and supports auto-updates.
 
