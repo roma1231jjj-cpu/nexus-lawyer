@@ -2,7 +2,7 @@
 
 **English** · [Русская версия →](README.md)
 
-A legal assistant with a local law database and a connected AI model. Part of the **Nexus × АутSquad** ecosystem.
+A legal assistant that answers the question and shows which norm it follows. The law database lives locally — 16 countries, 228 articles, from the Russian Civil Code to the BGB and the UCC; the connected model gets excerpts from it and must cite its sources. Documents from templates, case cards, everything on your computer. Part of the **Nexus × АутSquad** ecosystem.
 
 We do not replace a lawyer: the app gives you the norms, the structure of a claim and the next steps, and a human makes the decision.
 
