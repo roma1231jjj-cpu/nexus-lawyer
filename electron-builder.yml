@@ -25,6 +25,8 @@ win:
   requestedExecutionLevel: asInvoker
   legalTrademarks: Nexus × АутSquad
 nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
   oneClick: false
   perMachine: false
   allowElevation: true

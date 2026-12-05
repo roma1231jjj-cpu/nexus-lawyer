@@ -56,6 +56,10 @@ An honest list of what the app deliberately does **not** do:
 
 The full roadmap lives in `docs/TODO.md`.
 
+## What's new in 1.0.13
+
+New logo: the unified v2 mark now appears in the window icon, installer and uninstaller (Explorer), and desktop/Start-menu shortcuts. No functional changes.
+
 ## What's new in 1.0.12
 
 Reliability fixes from the second owner audit (Н1–Н16):

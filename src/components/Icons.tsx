@@ -120,10 +120,25 @@ export const IconSpark = ({ size, className }: IconProps) => (
 );
 
 export const Logo = ({ size = 34 }: IconProps) => (
-  <svg width={size} height={size} viewBox="0 0 48 48" fill="none" stroke="currentColor">
-    <rect x="1.5" y="1.5" width="45" height="45" rx="10" stroke="currentColor" strokeWidth="1.5" opacity="0.5" />
-    <path d="M24 9v27M15 36h18M12 15h24" strokeWidth="2" strokeLinecap="round" />
-    <path d="M16 15 12.5 23.5h7L16 15ZM32 15l-3.5 8.5h7L32 15Z" strokeWidth="1.5" strokeLinejoin="round" />
-    <path d="M12 23.5a4 4 0 0 0 7 0M29 23.5a4 4 0 0 0 7 0" strokeWidth="1.5" />
+  <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+    <path
+      d="M32 9 L51 16 V31 C51 42 43 49 32 55 C21 49 13 42 13 31 V16 Z"
+      stroke="currentColor"
+      strokeWidth="4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <text
+      x="32"
+      y="42"
+      textAnchor="middle"
+      fontFamily="'Golos Text', 'Segoe UI', sans-serif"
+      fontSize="28"
+      fontWeight="600"
+      fill="var(--accent)"
+      stroke="none"
+    >
+      §
+    </text>
   </svg>
 );
