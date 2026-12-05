@@ -32,6 +32,10 @@ export const en: Record<MainKey, string> = {
   'dialog.attachTitle': 'Add a file to the case',
  'app.caseRestored': 'Restored after a crash: {file}',
  'app.trashRemoved': 'Cleaned up crash leftovers: {file}',
+ 'app.caseDeferred': 'The cases database is unavailable, the object is kept until it recovers: {file}',
+ 'app.journalUncertain': 'The operation journal is damaged: crash cleanup is paused, objects are kept ({file})',
+ 'app.rollbackPending': 'The file could not be rolled back after a write failure, a copy awaits recovery: {file}',
+ 'app.legacyLeftover': 'Old deletion leftover, check it manually: {file}',
   'dialog.saveDocTitle': 'Save the document',
 
   'idle.checking': 'Checking releases…',

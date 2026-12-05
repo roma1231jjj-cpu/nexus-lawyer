@@ -119,7 +119,7 @@ export default function App() {
       setCases(list);
       setInfo(appInfo);
       setUpdate(status);
-      if (appInfo?.warnings?.length) setIssues(mergeIssues([], appInfo.warnings));
+      if (appInfo?.warnings?.length) setIssues((prev) => mergeIssues(prev, appInfo.warnings ?? []));
       const historyList = Array.isArray(history) ? history : (history?.messages ?? []);
       if (!Array.isArray(history) && history && !historyWarnedRef.current) {
         if (history.dropped > 0) {

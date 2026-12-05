@@ -95,26 +95,46 @@ export function createCases(
   type Tx = { name: string; original: string; kind: 'case' | 'file'; caseId: string };
   const tmp = () => path.join(dir, 'tmp');
   const journalFile = () => path.join(tmp(), 'journal.json');
-  const readJournal = (): Tx[] => {
+  const journalBackup = () => path.join(tmp(), 'journal.bak.json');
+  const isTx = (tx: unknown): tx is Tx =>
+    Boolean(tx) && typeof tx === 'object' &&
+    typeof (tx as Tx).name === 'string' && typeof (tx as Tx).original === 'string' &&
+    typeof (tx as Tx).caseId === 'string' && ((tx as Tx).kind === 'case' || (tx as Tx).kind === 'file');
+  const parseTxFile = (file: string): { txs: Tx[]; broken: boolean } => {
+    if (!fs.existsSync(file)) return { txs: [], broken: false };
     try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(journalFile(), 'utf8'));
-      if (!Array.isArray(parsed)) return [];
-      return parsed
-        .filter(
-          (tx): tx is Tx =>
-            Boolean(tx) && typeof tx === 'object' &&
-            typeof (tx as Tx).name === 'string' && typeof (tx as Tx).original === 'string' &&
-            typeof (tx as Tx).caseId === 'string' && ((tx as Tx).kind === 'case' || (tx as Tx).kind === 'file')
-        )
-        .map((tx) => ({ name: tx.name, original: tx.original, kind: tx.kind, caseId: tx.caseId }));
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!Array.isArray(parsed)) return { txs: [], broken: true };
+      const txs = parsed.filter(isTx).map((tx) => ({ name: tx.name, original: tx.original, kind: tx.kind, caseId: tx.caseId }));
+      return { txs, broken: txs.length !== parsed.length };
     } catch {
-      return [];
+      return { txs: [], broken: true };
     }
   };
-  let journal: Tx[] = readJournal();
+  let journalUncertain = false;
+  const readJournal = (): Tx[] => {
+    // журналов два: основной и резервная копия предыдущего состояния.
+    // Битый основной не превращается в «пустой»: берём резервный, а уборку
+    // неизвестных объектов блокируем, пока журнал не восстановлен
+    const main = parseTxFile(journalFile());
+    const backup = parseTxFile(journalBackup());
+    journalUncertain = main.broken || backup.broken;
+    if (main.txs.length) return main.txs;
+    return backup.txs;
+  };
+  // старые журналы хранили абсолютные пути: при загрузке переводим в относительные,
+  // чтобы перенос папки данных не рвал связь между журналом и базой (Н5)
+  let journal: Tx[] = readJournal().map((tx) => ({ ...tx, original: toStored(tx.original) }));
   const saveJournal = () => {
     fs.mkdirSync(tmp(), { recursive: true });
-    fs.writeFileSync(journalFile(), JSON.stringify(journal, null, 2), 'utf8');
+    const staged = journalFile() + '.tmp';
+    fs.writeFileSync(staged, JSON.stringify(journal, null, 2), 'utf8');
+    try {
+      if (fs.existsSync(journalFile())) fs.copyFileSync(journalFile(), journalBackup());
+    } catch {
+      /* копия — подстраховка, её сбой не отменяет основную запись */
+    }
+    fs.renameSync(staged, journalFile());
   };
   const dropTx = (name: string) => {
     journal = journal.filter((entry) => entry.name !== name);
@@ -139,7 +159,7 @@ export function createCases(
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
         throw error;
       }
-      journal.push({ name, original, kind, caseId });
+      journal.push({ name, original: toStored(original), kind, caseId });
       try {
         saveJournal();
       } catch (error) {
@@ -166,59 +186,48 @@ export function createCases(
     }
     throw new Error('no unique tmp dir');
   };
+  // Чтение базы различает три состояния: «корректная база», «файла ещё нет» и
+  // «недоступна/повреждена». Повреждённую базу нельзя считать пустой: на этом
+  // раньше строилось удаление отложенных файлов, и оно теряло данные (Н2)
+  const readBase = (): { state: 'ok'; rows: unknown[] } | { state: 'missing' } | { state: 'uncertain' } => {
+    let exists = false;
+    try {
+      exists = fs.existsSync(file());
+    } catch {
+      return { state: 'uncertain' };
+    }
+    if (exists) {
+      try {
+        const parsed: unknown = JSON.parse(fs.readFileSync(file(), 'utf8'));
+        return Array.isArray(parsed) ? { state: 'ok', rows: parsed } : { state: 'uncertain' };
+      } catch {
+        return { state: 'uncertain' };
+      }
+    }
+    // store мог увести повреждённую базу в .corrupt-*: содержимое нам недоступно
+    try {
+      if (fs.readdirSync(dir).some((name) => name.startsWith('cases.json.corrupt-'))) return { state: 'uncertain' };
+    } catch (error) {
+      // нет самой папки данных — база просто ещё не создана
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'missing' } : { state: 'uncertain' };
+    }
+    return { state: 'missing' };
+  };
+  const refuseIfBaseUncertain = () =>
+    readBase().state === 'uncertain' ? { ok: false as const, error: 'cases unavailable' } : null;
+
   // запись всё ещё ссылается на отложенный файл/дело? тогда откат — restore,
   // иначе база уже обновлена и tmp-копию нужно только удалить
-  const stillReferenced = (tx: Tx) => {
-    const rows = store.read<unknown[]>('cases.json', []);
-    if (!Array.isArray(rows)) return false;
-    return rows.some((row) => {
+  const stillReferenced = (tx: Tx, rows: unknown[], candidates: string[]) =>
+    rows.some((row) => {
       const item = row as Partial<LegalCase>;
       if (!item || item.id !== tx.caseId) return false;
       if (tx.kind === 'case') return true;
-      return Array.isArray(item.files) && item.files.some((entry) => resolveStored(String(entry?.path ?? '')) === tx.original);
+      return (
+        Array.isArray(item.files) &&
+        item.files.some((entry) => candidates.includes(resolveStored(String(entry?.path ?? ''))))
+      );
     });
-  };
-  const sweep = () => {
-    for (const tx of [...journal]) {
-      const target = path.join(tmp(), tx.name, 'data');
-      try {
-        if (fs.existsSync(tx.original)) {
-          if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
-          dropTx(tx.name);
-          continue;
-        }
-        if (fs.existsSync(target)) {
-          if (stillReferenced(tx)) {
-            fs.mkdirSync(path.dirname(tx.original), { recursive: true });
-            fs.renameSync(target, tx.original);
-            onIssue?.({ file: tx.original, note: 'restored' });
-          } else {
-            fs.rmSync(target, { recursive: true, force: true });
-            onIssue?.({ file: tx.original, note: 'stale' });
-          }
-        }
-        dropTx(tx.name);
-      } catch {
-        /* не блокируем запуск: недоубранное останется до следующего старта */
-      }
-    }
-    let orphans: string[];
-    try {
-      orphans = fs.existsSync(tmp()) ? fs.readdirSync(tmp()) : [];
-    } catch {
-      return;
-    }
-    const known = new Set([...journal.map((tx) => tx.name), 'journal.json']);
-    for (const name of orphans) {
-      if (known.has(name)) continue;
-      try {
-        fs.rmSync(path.join(tmp(), name), { recursive: true, force: true });
-      } catch {
-        /* попробуем при следующем старте */
-      }
-    }
-  };
-  sweep();
 
   // старые вложения хранили абсолютные пути: после переноса базы они указывают
   // мимо. Пробуем найти файл в той же структуре внутри новой папки данных.
@@ -233,9 +242,142 @@ export function createCases(
     if (!found) return null;
     const rest = target.slice(found.index + found[0].length).split(/[\\/]+/);
     const id = rest.shift() ?? '';
-    if (!ID_RE.test(id) || !rest.length) return null;
+    if (!ID_RE.test(id)) return null;
+    // rest может быть пустым: в журнале отложено целое дело — назначение
+    // восстанавливается в корень новой папки дел (Н5)
     return path.join(root(), id, ...rest);
   };
+
+  // остатки старых версий: до 1.0.9 временные копии оставались рядом с делами
+  // и вложениями под именем .deleting-*. Восстанавливаем только те, на которые
+  // ещё ссылается целая база, остальные не трогаем и сообщаем о них (Н6)
+  const migrateLegacyDeleting = () => {
+    const base = readBase();
+    let entries: string[];
+    try {
+      entries = fs.existsSync(root()) ? fs.readdirSync(root()) : [];
+    } catch {
+      return;
+    }
+    const caseRow = (id: string) =>
+      base.state === 'ok' ? base.rows.find((row) => (row as Partial<LegalCase>)?.id === id) : undefined;
+    for (const entry of entries.filter((name) => name.startsWith('.deleting-'))) {
+      const id = entry.slice('.deleting-'.length);
+      const parkedPath = path.join(root(), entry);
+      const originalCase = path.join(root(), id);
+      if (ID_RE.test(id) && caseRow(id) && !fs.existsSync(originalCase)) {
+        try {
+          fs.renameSync(parkedPath, originalCase);
+          onIssue?.({ file: originalCase, note: 'restored' });
+          continue;
+        } catch {
+          /* оставляем как есть и сообщаем ниже */
+        }
+      }
+      onIssue?.({ file: parkedPath, note: 'legacyLeftover' });
+    }
+    for (const id of entries.filter((name) => ID_RE.test(name) && fs.existsSync(path.join(root(), name)))) {
+      const caseDir = path.join(root(), id);
+      let files: string[];
+      try {
+        files = fs.readdirSync(caseDir);
+      } catch {
+        continue;
+      }
+      const row = caseRow(id) as Partial<LegalCase> | undefined;
+      for (const entry of files.filter((name) => name.startsWith('.deleting-'))) {
+        const parkedPath = path.join(caseDir, entry);
+        const original = path.join(caseDir, entry.slice('.deleting-'.length));
+        const referencedByBase =
+          base.state === 'ok' &&
+          Boolean(row) &&
+          Array.isArray(row?.files) &&
+          row!.files.some((f) => resolveStored(String(f?.path ?? '')) === original);
+        if (referencedByBase && !fs.existsSync(original)) {
+          try {
+            fs.renameSync(parkedPath, original);
+            onIssue?.({ file: original, note: 'restored' });
+            continue;
+          } catch {
+            /* оставляем как есть и сообщаем ниже */
+          }
+        }
+        onIssue?.({ file: parkedPath, note: 'legacyLeftover' });
+      }
+    }
+  };
+
+  // путь отложенного объекта: журнал старых версий хранит абсолютный путь
+  // старого профиля. После переноса userData ищем ту же структуру в новой
+  // папке — иначе проверка ссылки сравнивает несравнимые пути (Н5)
+  // варианты пути отложенного объекта: журнал старых версий хранит абсолютный
+  // путь старого профиля. После переноса userData та же структура ищется в
+  // новой папке, иначе проверка ссылки сравнивает несравнимые пути (Н5).
+  // Первым идёт путь в текущем профиле — туда и восстанавливаем
+  const txPaths = (tx: Tx) => {
+    const direct = resolveStored(tx.original);
+    if (!isAbsoluteAny(tx.original)) return [direct];
+    const legacy = legacyCandidate(direct);
+    return legacy && legacy !== direct ? [legacy, direct] : [direct];
+  };
+
+  const sweep = () => {
+    for (const tx of [...journal]) {
+      const candidates = txPaths(tx);
+      const original = candidates[0];
+      const target = path.join(tmp(), tx.name, 'data');
+      try {
+        if (candidates.some((item) => fs.existsSync(item))) {
+          if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
+          dropTx(tx.name);
+          continue;
+        }
+        if (fs.existsSync(target)) {
+          const base = readBase();
+          if (base.state === 'uncertain') {
+            // база недоступна: решение о восстановлении/удалении откладываем,
+            // объект остаётся в tmp до успешного чтения базы (Н2)
+            onIssue?.({ file: original, note: 'deferred' });
+            continue;
+          }
+          if (stillReferenced(tx, base.state === 'ok' ? base.rows : [], candidates)) {
+            fs.mkdirSync(path.dirname(original), { recursive: true });
+            fs.renameSync(target, original);
+            onIssue?.({ file: original, note: 'restored' });
+          } else {
+            fs.rmSync(target, { recursive: true, force: true });
+            onIssue?.({ file: original, note: 'stale' });
+          }
+        }
+        dropTx(tx.name);
+      } catch {
+        /* не блокируем запуск: недоубранное останется до следующего старта */
+      }
+    }
+    let orphans: string[];
+    try {
+      orphans = fs.existsSync(tmp()) ? fs.readdirSync(tmp()) : [];
+    } catch {
+      return;
+    }
+    if (journalUncertain) {
+      // журнал не читается: среди «сирот» могут оказаться контейнеры с данными,
+      // поэтому аварийную уборку не проводим до восстановления журнала (Н1)
+      onIssue?.({ file: journalFile(), note: 'journalUncertain' });
+      return;
+    }
+    const known = new Set([...journal.map((tx) => tx.name), 'journal.json', 'journal.bak.json', 'journal.json.tmp']);
+    for (const name of orphans) {
+      if (known.has(name)) continue;
+      try {
+        fs.rmSync(path.join(tmp(), name), { recursive: true, force: true });
+      } catch {
+        /* попробуем при следующем старте */
+      }
+    }
+  };
+  migrateLegacyDeleting();
+  sweep();
 
   const insideReal = (target: string, base: string) => {
     const full = path.resolve(target);
@@ -288,6 +430,8 @@ export function createCases(
   };
 
   const save = (raw: Partial<LegalCase>) => {
+    const blocked = refuseIfBaseUncertain();
+    if (blocked) return blocked;
     const items = list();
     // не обрезаем заметки/файлы молча: лучше честно отказать, чем потерять
     // часть данных при следующем сохранении
@@ -319,6 +463,8 @@ export function createCases(
 
   const remove = (id: string) => {
     if (!ID_RE.test(id)) return { ok: false as const, error: 'bad id' };
+    const blocked = refuseIfBaseUncertain();
+    if (blocked) return blocked;
     const items = list();
     const next = items.filter((entry) => entry.id !== id);
     if (next.length === items.length) return { ok: false as const, error: 'not found' };
@@ -335,13 +481,17 @@ export function createCases(
       store.write('cases.json', next);
     } catch (error) {
       if (parked) {
+        let restored = false;
         try {
           fs.renameSync(parked.target, folder(id));
+          restored = true;
         } catch {
-          /* файлы остались в tmp, запись журнала подскажет при следующем старте */
+          // откат не удался: запись журнала сохраняется, tmp-копия остаётся
+          // и не удаляется до успешного восстановления (Н3)
+          onIssue?.({ file: path.join(tmp(), parked.name, 'data'), note: 'rollbackFailed' });
         }
+        if (restored) dropTx(parked.name);
       }
-      if (parked) dropTx(parked.name);
       return { ok: false as const, error: error instanceof Error ? error.message : 'cases not saved' };
     }
     if (parked) {
@@ -358,6 +508,8 @@ export function createCases(
 
   const appendNote = (id: string, text: string) => {
     if (!ID_RE.test(id)) return { ok: false as const, error: 'bad id' };
+    const blocked = refuseIfBaseUncertain();
+    if (blocked) return blocked;
     const items = list();
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found' };
@@ -371,6 +523,8 @@ export function createCases(
 
   const attach = (id: string, sources: string[]) => {
     if (!ID_RE.test(id)) return { ok: false as const, error: 'bad id', files: [] as CaseFile[] };
+    const blocked = refuseIfBaseUncertain();
+    if (blocked) return { ...blocked, files: [] as CaseFile[] };
     const items = list();
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found', files: [] as CaseFile[] };
@@ -431,6 +585,8 @@ export function createCases(
 
   const removeFile = (id: string, target: string) => {
     if (!ID_RE.test(id)) return { ok: false as const, error: 'bad id' };
+    const blocked = refuseIfBaseUncertain();
+    if (blocked) return blocked;
     const items = list();
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found' };
@@ -458,12 +614,15 @@ export function createCases(
       store.write('cases.json', items);
     } catch (error) {
       if (parked) {
+        let restored = false;
         try {
           fs.renameSync(parked.target, full);
+          restored = true;
         } catch {
-          /* отложенный файл остаётся в tmp, данные не потеряны */
+          // откат не удался: журнал не трогаем, путь копии уходит пользователю (Н3)
+          onIssue?.({ file: path.join(tmp(), parked.name, 'data'), note: 'rollbackFailed' });
         }
-        dropTx(parked.name);
+        if (restored) dropTx(parked.name);
       }
       return { ok: false as const, error: error instanceof Error ? error.message : 'cases not saved' };
     }

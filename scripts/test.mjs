@@ -622,6 +622,7 @@ fs.writeFileSync(path.join(electronStubDir, 'index.js'), 'module.exports = globa
 const electronStub = {
   app: {
     isReady: () => false,
+    requestSingleInstanceLock: () => true,
     isPackaged: false,
     getPath: () => '',
     getAppPath: () => '',
@@ -634,7 +635,22 @@ const electronStub = {
   dialog: {},
   ipcMain: { handle: () => undefined },
   shell: { openPath: async () => '', openExternal: async () => undefined },
-  safeStorage: { isEncryptionAvailable: () => false }
+  safeStorage: {
+    available: false,
+    failEncrypt: false,
+    isEncryptionAvailable() {
+      return this.available;
+    },
+    encryptString(text) {
+      if (this.failEncrypt) throw new Error('encrypt failed');
+      return Buffer.from(`enc:${text}`, 'utf8');
+    },
+    decryptString(buffer) {
+      const raw = Buffer.from(buffer.toString('base64'), 'base64').toString('utf8');
+      if (!raw.startsWith('enc:')) throw new Error('bad block');
+      return raw.slice(4);
+    }
+  }
 };
 globalThis.__electronStub = electronStub;
 const updaterStubDir = path.join(outdir, 'node_modules', 'electron-updater');
@@ -701,8 +717,8 @@ test('порядок импорта пакетов при равном врем�
     text: 'Проверочная норма для счётчика импорта.'
   });
   const t = Date.now().toString(36);
-  const oldFile = path.join(userDir, `aaaaaaaaaa-${t}-z-old.json`);
-  const newFile = path.join(userDir, `aaaaaaaaaa-${t}-10-new.json`);
+  const oldFile = path.join(userDir, `aaaaaaaaaa-${t}-z1-old.json`);
+  const newFile = path.join(userDir, `aaaaaaaaaa-${t}-za-new.json`);
   fs.writeFileSync(oldFile, JSON.stringify({ articles: [article('Старая редакция')] }), 'utf8');
   fs.writeFileSync(newFile, JSON.stringify({ articles: [article('Новая редакция')] }), 'utf8');
   const stamp = Date.now() / 1000;
@@ -731,6 +747,7 @@ test('sweep при старте main доходит до отчёта (trNow и�
   const handlers = new Map();
   electronStub.app = {
     isReady: () => true,
+    requestSingleInstanceLock: () => true,
     isPackaged: false,
     getVersion: () => '0.0.0-test',
     getPath: () => dataDir,
@@ -808,4 +825,302 @@ test('порядок пакетов стабилен при одинаковом
   const laws = makeLaws(userDir);
   const found = laws.byCountry('KZ').find((item) => item.id === 'same-2');
   assert.equal(found?.title, 'Новая редакция', 'старая редакция перебила новую при равном mtime');
+});
+
+
+// --- Н1-Н6: журнал операций и битые базы ---
+const caseRow = (id) => ({
+  id,
+  title: 'T',
+  client: 'C',
+  status: 'open',
+  country: 'RU',
+  summary: '',
+  notes: [],
+  files: [],
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+  version: 1
+});
+
+test('повреждённый журнал: отложенные объекты и сироты не удаляются (Н1)', () => {
+  const dataDir = path.join(outdir, `h1-${Date.now()}`);
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data'), 'doc', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'orphan-2'), 'x', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'journal.json'), '{broken', 'utf8');
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => issues.push(issue));
+  assert.equal(fs.existsSync(path.join(dataDir, 'tmp', 'park-1', 'data')), true, 'отложенный объект удалён по повреждённому журналу');
+  assert.equal(fs.existsSync(path.join(dataDir, 'tmp', 'orphan-2')), true, 'сирота удалена при повреждённом журнале');
+  assert.ok(issues.some((issue) => issue.note === 'journalUncertain'), 'о повреждённом журнале не сообщено');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('резервный журнал восстанавливает операцию при битом основном (Н1)', () => {
+  const dataDir = path.join(outdir, `h1b-${Date.now()}`);
+  const rows = [{ ...caseRow('case-1'), files: [{ name: 'doc.txt', path: 'cases/case-1/doc.txt', size: 3, addedAt: new Date().toISOString() }] }];
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-1'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data'), 'doc', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'cases.json'), JSON.stringify(rows), 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'journal.json'), '{broken', 'utf8');
+  fs.writeFileSync(
+    path.join(dataDir, 'tmp', 'journal.bak.json'),
+    JSON.stringify([{ name: 'park-1', original: 'cases/case-1/doc.txt', kind: 'file', caseId: 'case-1' }]),
+    'utf8'
+  );
+  casesModule.createCases(dataDir, { read: () => rows, write: () => {} });
+  assert.equal(fs.readFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'utf8'), 'doc', 'резервный журнал не применился');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('битая база: отложенный файл не удаляется, запись в базу заблокирована (Н2)', () => {
+  const dataDir = path.join(outdir, `h2-${Date.now()}`);
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'cases.json'), '{broken', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data'), 'doc', 'utf8');
+  fs.writeFileSync(
+    path.join(dataDir, 'tmp', 'journal.json'),
+    JSON.stringify([{ name: 'park-1', original: 'cases/case-1/doc.txt', kind: 'file', caseId: 'case-1' }]),
+    'utf8'
+  );
+  const issues = [];
+  const cases = casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => issues.push(issue));
+  assert.equal(fs.existsSync(path.join(dataDir, 'tmp', 'park-1', 'data')), true, 'отложенный файл удалён при битой базе');
+  assert.ok(issues.some((issue) => issue.note === 'deferred'), 'о неопределённом состоянии не сообщено');
+  assert.equal(cases.remove('case-1').ok, false, 'запись в битую базу не заблокирована');
+  assert.equal(fs.existsSync(path.join(dataDir, 'tmp', 'park-1', 'data')), true);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('неудачный откат сохраняет tmp-копию и запись журнала (Н3)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-h3-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+  const source = path.join(root, 'src', 'doc.txt');
+  fs.writeFileSync(source, 'doc', 'utf8');
+  let failWrites = false;
+  const storeFile = path.join(dataDir, 'cases.json');
+  const store = {
+    read: () => {
+      try {
+        return JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+      } catch {
+        return [];
+      }
+    },
+    write: (_name, value) => {
+      if (failWrites) throw new Error('disk full');
+      fs.mkdirSync(path.dirname(storeFile), { recursive: true });
+      fs.writeFileSync(storeFile, JSON.stringify(value, null, 2), 'utf8');
+    }
+  };
+  const cases = casesModule.createCases(dataDir, store);
+  cases.save({ id: 'case-1', title: 'T', client: 'C', country: 'RU' });
+  const file = cases.attach('case-1', [source]).files[0];
+  const stored = path.join(dataDir, file.path);
+  failWrites = true;
+  const realRename = fs.renameSync.bind(fs);
+  fs.renameSync = (...args) => {
+    if (args[1] === stored) throw new Error('rollback failed');
+    return realRename(...args);
+  };
+  try {
+    const result = cases.removeFile('case-1', file.path);
+    assert.equal(result.ok, false);
+  } finally {
+    fs.renameSync = realRename;
+  }
+  const journal = JSON.parse(fs.readFileSync(path.join(dataDir, 'tmp', 'journal.json'), 'utf8'));
+  assert.equal(journal.length, 1, 'запись журнала стёрта до успешного отката');
+  assert.equal(fs.existsSync(path.join(dataDir, 'tmp', journal[0].name, 'data')), true, 'tmp-копия потеряна');
+  failWrites = false;
+  const issues = [];
+  casesModule.createCases(dataDir, store, (issue) => issues.push(issue));
+  assert.equal(fs.readFileSync(stored, 'utf8'), 'doc', 'копия не восстановлена при следующем старте');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('журнал со старым абсолютным путём восстанавливает дело в новом профиле (Н5)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-h5-'));
+  const oldDir = path.join(root, 'old-data');
+  fs.mkdirSync(path.join(oldDir, 'tmp', 'park-1', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(oldDir, 'tmp', 'park-1', 'data', 'doc.txt'), 'doc', 'utf8');
+  fs.writeFileSync(path.join(oldDir, 'cases.json'), JSON.stringify([caseRow('case-1')]), 'utf8');
+  fs.writeFileSync(
+    path.join(oldDir, 'tmp', 'journal.json'),
+    JSON.stringify([{ name: 'park-1', original: path.join(oldDir, 'cases', 'case-1'), kind: 'case', caseId: 'case-1' }]),
+    'utf8'
+  );
+  const newDir = path.join(root, 'moved-data');
+  fs.renameSync(oldDir, newDir);
+  const storeFile = path.join(newDir, 'cases.json');
+  const store = {
+    read: () => {
+      try {
+        return JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+      } catch {
+        return [];
+      }
+    },
+    write: (_name, value) => fs.writeFileSync(storeFile, JSON.stringify(value, null, 2), 'utf8')
+  };
+  const issues = [];
+  casesModule.createCases(newDir, store, (issue) => issues.push(issue));
+  assert.equal(fs.existsSync(path.join(newDir, 'cases', 'case-1', 'doc.txt')), true, 'дело не восстановлено в новом профиле');
+  assert.ok(issues.some((issue) => issue.note === 'restored'));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('остатки .deleting-* восстанавливаются по базе, лишние остаются с сообщением (Н6)', () => {
+  const dataDir = path.join(outdir, `h6-${Date.now()}`);
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-1'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'cases', '.deleting-case-2'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'cases', '.deleting-case-2', 'doc.txt'), 'doc', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'cases', '.deleting-case-9'), 'x', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'cases', 'case-1', '.deleting-doc.txt'), 'doc2', 'utf8');
+  const rows = [
+    { ...caseRow('case-1'), files: [{ name: 'doc.txt', path: 'cases/case-1/doc.txt', size: 4, addedAt: new Date().toISOString() }] },
+    caseRow('case-2')
+  ];
+  fs.writeFileSync(path.join(dataDir, 'cases.json'), JSON.stringify(rows), 'utf8');
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => rows, write: () => {} }, (issue) => issues.push(issue));
+  assert.equal(fs.existsSync(path.join(dataDir, 'cases', 'case-2', 'doc.txt')), true, 'дело не восстановлено из .deleting-остатка');
+  assert.equal(fs.readFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'utf8'), 'doc2', 'вложение не восстановлено');
+  assert.equal(fs.existsSync(path.join(dataDir, 'cases', '.deleting-case-9')), true, 'непонятный остаток удалён без подтверждения');
+  assert.ok(issues.some((issue) => issue.note === 'legacyLeftover'));
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+// --- Н7-Н11: ключи ---
+const safeStorageStub = electronStub.safeStorage;
+
+test('исключение encryptString помечает ключ как несохранённый (Н7)', async () => {
+  safeStorageStub.available = true;
+  safeStorageStub.failEncrypt = true;
+  try {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-h7-'));
+    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ apiKeyEnc: 'QUJDRA', theme: 'midnight' }), 'utf8');
+    const store = storeModule.createStore(root);
+    store.saveSettings({ apiKey: 'NEW', theme: 'midnight' });
+    const info = store.keyInfo();
+    assert.equal(info.persisted, 'encrypted', 'старый блок на диске должен остаться');
+    assert.equal(info.inMemory, true);
+    assert.equal(info.unsaved, true, 'сбой шифрования не помечен как несохранённый');
+    const onDisk = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8'));
+    assert.equal(onDisk.apiKeyEnc, 'QUJDRA');
+    assert.equal(onDisk.apiKey, undefined, 'новый ключ утёк на диск открытым текстом');
+    assert.equal(store.getSettings().apiKey, 'NEW');
+    fs.rmSync(root, { recursive: true, force: true });
+  } finally {
+    safeStorageStub.available = false;
+    safeStorageStub.failEncrypt = false;
+  }
+});
+
+test('введённый ключ не подменяется расшифрованным старым (Н8)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-h8-'));
+  const enc = Buffer.from('enc:OLD', 'utf8').toString('base64');
+  fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ apiKeyEnc: enc, theme: 'midnight' }), 'utf8');
+  const store = storeModule.createStore(root);
+  store.saveSettings({ apiKey: 'NEW', theme: 'midnight' });
+  assert.equal(store.getSettings().apiKey, 'NEW');
+  assert.equal(store.keyInfo().unsaved, true);
+  safeStorageStub.available = true;
+  try {
+    assert.equal(store.getSettings().apiKey, 'NEW', 'unlock заменил введённый ключ старым');
+    assert.equal(store.keyInfo().inMemory, true);
+  } finally {
+    safeStorageStub.available = false;
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('после миграции ключ не пропадает при сохранении другой настройки (Н9)', async () => {
+  safeStorageStub.available = true;
+  try {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-h9-'));
+    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ apiKey: 'plain-key', theme: 'midnight' }), 'utf8');
+    const store = storeModule.createStore(root);
+    store.secureKey();
+    const enc = Buffer.from('enc:plain-key', 'utf8').toString('base64');
+    let onDisk = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8'));
+    assert.equal(onDisk.apiKeyEnc, enc, 'миграция не записала шифртекст');
+    safeStorageStub.available = false;
+    store.saveSettings({ theme: 'ivory' });
+    onDisk = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8'));
+    assert.equal(onDisk.apiKeyEnc, enc, 'сохранение темы стёрло шифртекст');
+    assert.equal(onDisk.apiKey, undefined);
+    assert.equal(store.getSettings().apiKey, 'plain-key', 'ключ потерян в памяти');
+    fs.rmSync(root, { recursive: true, force: true });
+  } finally {
+    safeStorageStub.available = false;
+  }
+});
+
+test('keepAsIs не записывает новый ключ открытым текстом (Н11)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-h11-'));
+  fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ apiKey: 'OLD-PLAIN', theme: 'midnight' }), 'utf8');
+  const store = storeModule.createStore(root);
+  store.saveSettings({ apiKey: 'NEW', theme: 'midnight' });
+  const onDisk = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8'));
+  assert.equal(onDisk.apiKey, 'OLD-PLAIN', 'новый ключ записан открытым текстом');
+  assert.equal(store.getSettings().apiKey, 'NEW');
+  assert.equal(store.keyInfo().unsaved, true);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+// --- Н15-Н16: имена и порядок импорта ---
+test('имя пакета 1.0.9 с дефисом не считается счётчиком (Н15)', () => {
+  const t = Date.now();
+  assert.deepEqual(lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-my-old-pack.json`), { stamp: t, seq: 0 });
+  assert.deepEqual(lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-z5-pack.json`), { stamp: t, seq: 5 });
+  assert.equal(lawsModule.parseImportName('случайный-файл.json'), null);
+});
+
+test('реестр порядка импорта держит монотонность при откате часов (Н16)', () => {
+  const userDir = path.join(outdir, 'user-registry');
+  fs.mkdirSync(userDir, { recursive: true });
+  const article = (title) => ({
+    id: 'same-reg', country: 'KZ', code: 'ТК РК', codeShort: 'ТК РК', number: '1', title,
+    text: 'Проверочная норма для реестра порядка импорта.'
+  });
+  // pack-older импортирован РАНЬШЕ (seq 1), но в имени БОЛЬШАЯ метка времени;
+  // pack-newer импортирован позже (seq 2), часы к этому моменту откатили
+  fs.writeFileSync(path.join(userDir, 'pack-older.json'), JSON.stringify({ articles: [article('Старая редакция')] }), 'utf8');
+  fs.writeFileSync(path.join(userDir, 'pack-newer.json'), JSON.stringify({ articles: [article('Новая редакция')] }), 'utf8');
+  fs.writeFileSync(
+    path.join(userDir, 'import-order.json'),
+    JSON.stringify({ last: 2, files: { 'pack-older.json': 1, 'pack-newer.json': 2 } }),
+    'utf8'
+  );
+  const laws = makeLaws(userDir);
+  const found = laws.byCountry('KZ').find((item) => item.id === 'same-reg');
+  assert.equal(found?.title, 'Новая редакция', 'порядок поплыл вопреки реестру импорта');
+});
+
+// --- Н12: трёхсторонний merge заметок ---
+const notesModule = await load('src/notes.ts', 'notes');
+
+test('merge заметок не возвращает удалённую локально и не теряет новые (Н12)', () => {
+  const base = [
+    { id: 'n1', text: 'первая', createdAt: 't1' },
+    { id: 'n2', text: 'вторая', createdAt: 't2' }
+  ];
+  const local = [{ id: 'n1', text: 'первая', createdAt: 't1' }];
+  const server = [
+    { id: 'n1', text: 'первая', createdAt: 't1' },
+    { id: 'n2', text: 'вторая', createdAt: 't2' },
+    { id: 'n3', text: 'серверная', createdAt: 't3' }
+  ];
+  const merged = notesModule.mergeNotes(base, local, server);
+  assert.deepEqual(merged.map((item) => item.id), ['n1', 'n3'], 'удалённая заметка вернулась или новая потерялась');
+  const added = [{ id: 'n-local', text: 'локальная', createdAt: 't4' }];
+  assert.deepEqual(
+    notesModule.mergeNotes(base, [...base, ...added], server).map((item) => item.id),
+    ['n1', 'n2', 'n3', 'n-local'],
+    'локальное добавление потерялось'
+  );
 });

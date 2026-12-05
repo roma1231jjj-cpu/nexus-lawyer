@@ -30,6 +30,10 @@ export const ru = {
   'dialog.attachTitle': 'Добавить файл в дело',
  'app.caseRestored': 'Восстановлено после сбоя: {file}',
  'app.trashRemoved': 'Убраны аварийные остатки удаления: {file}',
+ 'app.caseDeferred': 'База дел недоступна, объект не тронут до восстановления: {file}',
+ 'app.journalUncertain': 'Журнал операций повреждён: аварийная уборка остановлена, объекты сохранены ({file})',
+ 'app.rollbackPending': 'Не удалось вернуть файл после сбоя записи, копия ждёт восстановления: {file}',
+ 'app.legacyLeftover': 'Остаток старого удаления, проверьте вручную: {file}',
   'dialog.saveDocTitle': 'Сохранить документ',
 
   'idle.checking': 'Проверяю релизы…',

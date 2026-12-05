@@ -22,72 +22,162 @@ const reportIssue = (issue: { file: string; backup?: string; blocked?: boolean; 
   pendingIssues.push(issue);
   send('store:issues', issue);
 };
-let store = createStore(app.getPath('userData'), reportIssue);
-// trNow должен быть готов до createCases(): sweep выполняется прямо при
-// создании и может отдать issue до того, как модуль дошёл до объявления ниже
-const trNow = (key: Parameters<typeof tr>[1], vars?: Record<string, string | number>) => tr(resolveLang(store.getSettings().language), key, vars);
-let laws = createLaws(
-  path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'laws'),
-  path.join(app.getPath('userData'), 'laws-user')
-);
-let cases = createCases(app.getPath('userData'), store, (issue) => {
-  if (issue.note === 'restored') {
-    reportIssue({ file: issue.file, note: trNow('app.caseRestored', { file: path.basename(issue.file) }) });
-  } else if (issue.note === 'stale') {
-    reportIssue({ file: issue.file, note: trNow('app.trashRemoved', { file: path.basename(issue.file) }) });
+
+// межпроцессная блокировка профиля: два процесса с общим userData меняют
+// журнал и cases.json вразнобой и уничтожают незавершённые операции друг друга (Н4)
+const acquireProfileLock = (dir: string) => {
+  const lockPath = path.join(dir, 'profile.lock');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    return null;
   }
-});
-let updater = createUpdater(
-  (status) => win?.webContents.send('update:status', status),
-  () => store.getSettings().feedUrl,
-  () => store.getSettings().channel,
-  () => resolveLang(store.getSettings().language)
-);
+  let stale = 0;
+  try {
+    stale = Number.parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10) || 0;
+  } catch {
+    // лока ещё нет — считаем профиль свободным
+  }
+  try {
+    if (stale && stale !== process.pid) {
+      try {
+        process.kill(stale, 0);
+        return null; // владелец жив: вторую копию не пускаем
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EPERM') return null;
+        // процесс мёртв: забираем устаревший лок
+      }
+    }
+    fs.rmSync(lockPath, { force: true });
+    fs.writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
+    return { release: () => { try { fs.unlinkSync(lockPath); } catch { /* ignore */ } } };
+  } catch {
+    return null;
+  }
+};
+
+let store: ReturnType<typeof createStore>;
+let laws: ReturnType<typeof createLaws>;
+let cases: ReturnType<typeof createCases>;
+let updater: ReturnType<typeof createUpdater>;
+let profileLock: { release: () => void } | null = null;
+const trNow = (key: Parameters<typeof tr>[1], vars?: Record<string, string | number>) =>
+  tr(resolveLang(store.getSettings().language), key, vars);
+
+if (!app.requestSingleInstanceLock()) {
+  // вторая копия: не трогаем профиль, просто уходим, а существующее окно
+  // поднимает обработчик second-instance у владельца лока
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+  });
+  profileLock = acquireProfileLock(app.getPath('userData'));
+  if (!profileLock) {
+    app.quit();
+  } else {
+    app.on('quit', () => profileLock?.release());
+    store = createStore(app.getPath('userData'), reportIssue);
+    // trNow объявлен на уровне модуля: sweep выполняется прямо при
+    // создании cases и может отдать issue до готовности остальных обработчиков
+    laws = createLaws(
+      path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'laws'),
+      path.join(app.getPath('userData'), 'laws-user')
+    );
+    cases = createCases(app.getPath('userData'), store, (issue) => {
+      if (issue.note === 'restored') {
+        reportIssue({ file: issue.file, note: trNow('app.caseRestored', { file: path.basename(issue.file) }) });
+      } else if (issue.note === 'stale') {
+        reportIssue({ file: issue.file, note: trNow('app.trashRemoved', { file: path.basename(issue.file) }) });
+      } else if (issue.note === 'deferred') {
+        reportIssue({ file: issue.file, note: trNow('app.caseDeferred', { file: path.basename(issue.file) }) });
+      } else if (issue.note === 'journalUncertain') {
+        reportIssue({ file: issue.file, note: trNow('app.journalUncertain', { file: path.basename(issue.file) }) });
+      } else if (issue.note === 'rollbackFailed') {
+        reportIssue({ file: issue.file, note: trNow('app.rollbackPending', { file: path.basename(issue.file) }) });
+      } else if (issue.note === 'legacyLeftover') {
+        reportIssue({ file: issue.file, note: trNow('app.legacyLeftover', { file: path.basename(issue.file) }) });
+      }
+    });
+    updater = createUpdater(
+      (status) => win?.webContents.send('update:status', status),
+      () => store.getSettings().feedUrl,
+      () => store.getSettings().channel,
+      () => resolveLang(store.getSettings().language)
+    );
+  }
+}
 
 
 // пути вложений принимаем только из только что завершённого диалога выбора:
 // renderer не должен уметь скопировать в дело произвольный читаемый файл
-// токен одноразовый, привязан к операции выбора, проверяет TTL при использовании
+// токен одноразовый, привязан к операции выбора, окну-отправителю и TTL (Н14)
 const PICK_TTL = 10 * 60 * 1000;
-const pendingPicks = new Map<string, { paths: string[]; stamp: number }>();
+const pendingPicks = new Map<string, { paths: string[]; stamp: number; senderId: number }>();
 const prunePicks = () => {
   const stamp = Date.now();
   for (const [token, pick] of pendingPicks) if (stamp - pick.stamp > PICK_TTL) pendingPicks.delete(token);
 };
-const rememberPick = (paths: string[]) => {
+const rememberPick = (paths: string[], senderId: number) => {
   prunePicks();
   const token = crypto.randomUUID();
-  pendingPicks.set(token, { paths, stamp: Date.now() });
+  pendingPicks.set(token, { paths, stamp: Date.now(), senderId });
   return token;
 };
-const takePickedPaths = (token: unknown, sources: unknown[]) => {
+const takePickedPaths = (token: unknown, sources: unknown[], senderId: number) => {
   prunePicks();
   const key = typeof token === 'string' ? token : '';
   const pick = key ? pendingPicks.get(key) : undefined;
   if (!pick) return null;
+  // токен действует только в окне, которое получило его у диалога выбора:
+  // скомпрометированный renderer не переиспользует чужой выбор (Н14)
+  if (pick.senderId !== senderId) return null;
   const allowed = sources.filter((item) => typeof item === 'string' && pick.paths.includes(item)) as string[];
   if (!allowed.length || allowed.length !== sources.length) return null;
   pendingPicks.delete(key);
   return allowed;
 };
-const revokePick = (token: unknown) => {
-  if (typeof token === 'string') pendingPicks.delete(token);
+const revokePick = (token: unknown, senderId: number) => {
+  if (typeof token !== 'string') return;
+  const pick = pendingPicks.get(token);
+  if (pick && pick.senderId === senderId) pendingPicks.delete(token);
 };
-// монотонный счётчик в файле: Date.now() может совпасть у нескольких пакетов
-const nextImportSeq = (file: string) => {
-  let seq = 0;
+
+// явный реестр порядка импорта: системные часы могут идти назад и совпадать,
+// поэтому монотонность держит счётчик в файле, а не Date.now() (Н15, Н16)
+type ImportRegistry = { last: number; files: Record<string, number> };
+const importRegistryFile = (userDir: string) => path.join(userDir, 'import-order.json');
+const readImportRegistry = (userDir: string): ImportRegistry => {
   try {
-    seq = Number.parseInt(fs.readFileSync(file, 'utf8').trim(), 10) || 0;
+    const parsed: unknown = JSON.parse(fs.readFileSync(importRegistryFile(userDir), 'utf8'));
+    if (parsed && typeof parsed === 'object' && typeof (parsed as ImportRegistry).last === 'number' && typeof (parsed as ImportRegistry).files === 'object') {
+      return parsed as ImportRegistry;
+    }
   } catch {
-    seq = 0;
+    /* реестра ещё нет */
   }
-  seq += 1;
+  return { last: 0, files: {} };
+};
+const nextImportSeq = (userDir: string) => {
+  const reg = readImportRegistry(userDir);
+  let legacy = 0;
   try {
-    fs.writeFileSync(file, String(seq), 'utf8');
+    legacy = Number.parseInt(fs.readFileSync(path.join(path.dirname(userDir), 'import.seq'), 'utf8').trim(), 10) || 0;
   } catch {
-    /* счётчик только усиливает уникальность имени */
+    /* прежний счётчик может отсутствовать */
   }
-  return seq;
+  return Math.max(reg.last, legacy, ...Object.values(reg.files), 0) + 1;
+};
+const rememberImport = (userDir: string, name: string, seq: number) => {
+  const reg = readImportRegistry(userDir);
+  reg.last = Math.max(reg.last, seq);
+  reg.files[name] = seq;
+  const staged = importRegistryFile(userDir) + '.tmp';
+  fs.writeFileSync(staged, JSON.stringify(reg, null, 2), 'utf8');
+  fs.renameSync(staged, importRegistryFile(userDir));
 };
 
 const overlayColors: Record<string, { color: string; symbolColor: string }> = {
@@ -383,12 +473,18 @@ function registerIpc() {
           files.push({ name: base, added: 0, skipped: 0, errors: outcome.errors.length ? outcome.errors : ['нет статей'] });
           continue;
         }
-        // имя пакета уникально и монотонно: содержимое + время + счётчик, два
-        // пакета в одну миллисекунду не сортируются по алфавиту и не перетираются
+        // имя пакета уникально и монотонно: содержимое + время + счётчик из
+        // реестра порядка, одинаковые метки времени и откат часов не
+        // перетасовывают порядок применения (Н15, Н16)
         const stamp = crypto.createHash('sha1').update(raw).digest('hex').slice(0, 10);
-        const seq = nextImportSeq(path.join(app.getPath('userData'), 'import.seq'));
-        const target = path.join(dir, `${stamp}-${Date.now().toString(36)}-${seq.toString(36)}-${base}`);
+        const seq = nextImportSeq(dir);
+        const target = path.join(dir, `${stamp}-${Date.now().toString(36)}-z${seq.toString(36)}-${base}`);
         fs.writeFileSync(target, JSON.stringify(pack, null, 2), 'utf8');
+        try {
+          rememberImport(dir, path.basename(target), seq);
+        } catch {
+          // без реестра порядок выдерживает имя со счётчиком — не блокируем импорт
+        }
         imported += outcome.added;
         skipped += outcome.skipped;
         files.push({ name: base, added: outcome.added, skipped: outcome.skipped, errors: outcome.errors });
@@ -407,28 +503,28 @@ function registerIpc() {
   ipcMain.handle('cases:note', (_event, payload: { id: string; text: string }) =>
     cases.appendNote(payload?.id, String(payload?.text ?? ''))
   );
-  ipcMain.handle('cases:pick', async () => {
+  ipcMain.handle('cases:pick', async (event) => {
     const result = await dialog.showOpenDialog(win!, {
       title: trNow('dialog.attachTitle'),
       properties: ['openFile', 'multiSelections']
     });
-    const token = result.canceled ? '' : rememberPick(result.filePaths);
+    const token = result.canceled ? '' : rememberPick(result.filePaths, event.sender.id);
     return { ok: true, canceled: result.canceled, paths: result.canceled ? [] : result.filePaths, token };
   });
-  ipcMain.handle('cases:pick-revoke', (_event, token: unknown) => {
-    revokePick(token);
+  ipcMain.handle('cases:pick-revoke', (event, token: unknown) => {
+    revokePick(token, event.sender.id);
     return true;
   });
-  ipcMain.handle('cases:attach', async (_event, id: string, sources?: string[], token?: string) => {
+  ipcMain.handle('cases:attach', async (event, id: string, sources?: string[], token?: string) => {
     const item = cases.list().find((entry) => entry.id === id);
     if (!item) return { ok: false, error: 'not found', files: [] };
     // Выбор файлов отделён от сохранения карточки: отмена диалога больше не
     // фиксирует черновик. Произвольные пути отклоняем — копировать в дело
     // можно только то, что пользователь выбрал через диалог и подтвердил
-    // одноразовым токеном.
+    // одноразовым токеном своего окна (Н14).
     let paths: string[];
     if (Array.isArray(sources)) {
-      const allowed = takePickedPaths(token, sources);
+      const allowed = takePickedPaths(token, sources, event.sender.id);
       if (!allowed) return { ok: false, error: 'paths not picked', files: item.files };
       paths = allowed;
     } else {
@@ -519,6 +615,7 @@ function registerIpc() {
 const streams = new Map<string, AbortController>();
 
 app.whenReady().then(async () => {
+  if (!profileLock) return;
   if (process.platform === 'win32') app.setAppUserModelId('ru.autsquad.nexuslawyer');
   store.secureKey();
   registerIpc();

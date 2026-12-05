@@ -129,19 +129,24 @@ export function createStore(dir: string, onIssue?: IssueListener) {
       : 'none';
   // открытая копия могла остаться рядом с apiKeyEnc после сбоя миграции
   let plaintextOnDisk = typeof raw.apiKey === 'string' && Boolean(raw.apiKey);
+  // прежнее значение на диске: keepAsIs сохраняет его, а не новый ввод (Н11)
+  let savedPlainKey = plaintextOnDisk ? String(raw.apiKey) : '';
   // ключ в памяти отличается от сохранённого: новый ключ не записан на диск
   let keyUnsaved = false;
+  // пользователь явно вводил ключ: автоматическая расшифровка старого
+  // блока больше не подменяет его ввод (Н8)
+  let manualKey = false;
 
   /** До ready safeStorage недоступен: пробуем позже, блок не теряем. */
   const unlock = () => {
-    if (decodeTried || !pendingEnc || !canEncrypt()) return;
+    if (decodeTried || !pendingEnc || !canEncrypt() || manualKey) return;
     try {
       settings.apiKey = safeStorage.decryptString(Buffer.from(pendingEnc, 'base64'));
       decodeTried = true;
     } catch {
       // временный сбой (другой профиль, недоступное хранилище ОС): блок цел,
       // не помечаем попытку израсходованной — расшифровку повторим при следующем обращении
-      settings.apiKey = '';
+      if (!settings.apiKey) settings.apiKey = '';
     }
   };
   // раньше один язык отвечал и за интерфейс, и за ответы — разводим их
@@ -169,7 +174,8 @@ export function createStore(dir: string, onIssue?: IssueListener) {
         keyPersisted,
         plaintextOnDisk,
         decodeTried,
-        keyUnsaved
+        keyUnsaved,
+        manualKey
       };
       const encrypt = () => {
         next.pendingEnc = safeStorage.encryptString(next.apiKey).toString('base64');
@@ -200,8 +206,10 @@ export function createStore(dir: string, onIssue?: IssueListener) {
           next.keyEncrypted = true;
           next.keyPersisted = 'encrypted';
           next.plaintextOnDisk = false;
-        } else if (keyPersisted === 'plaintext') {
-          stored.apiKey = next.apiKey;
+        } else if (keyPersisted === 'plaintext' && savedPlainKey) {
+          // на диске остаётся прежний сохранённый ключ, а не новый ввод:
+          // записать новый секрет открытым текстом без явного согласия нельзя (Н11)
+          stored.apiKey = savedPlainKey;
           next.plaintextOnDisk = true;
         } else {
           sessionOnly();
@@ -218,20 +226,27 @@ export function createStore(dir: string, onIssue?: IssueListener) {
           next.plaintextOnDisk = false;
           next.decodeTried = true;
           next.keyUnsaved = false;
-        } else if (canEncrypt()) {
-          try {
-            encrypt();
-          } catch {
-            keepAsIs();
-          }
-        } else if (keyPersisted !== 'none') {
-          // явная смена ключа при недоступном шифровании: старый блок на диске
-          // не стираем, чтобы не терять сохранённый ключ вместе с сохранением темы
-          keepAsIs();
-          // старый зашифрованный блок остался на диске, новый ключ — только в памяти
-          next.keyUnsaved = keyPersisted === 'encrypted';
+          next.manualKey = false;
         } else {
-          sessionOnly();
+          next.manualKey = true;
+          if (canEncrypt()) {
+            try {
+              encrypt();
+            } catch {
+              keepAsIs();
+              // шифрование упало после успешной проверки доступности: старый
+              // блок остался на диске, новый ключ — только в памяти (Н7)
+              next.keyUnsaved = true;
+            }
+          } else if (keyPersisted !== 'none') {
+            // явная смена ключа при недоступном шифровании: старый блок на диске
+            // не стираем, чтобы не терять сохранённый ключ вместе с сохранением темы
+            keepAsIs();
+            // старый блок остался на диске, новый ключ — только в памяти
+            next.keyUnsaved = keyPersisted === 'encrypted' || next.apiKey !== savedPlainKey;
+          } else {
+            sessionOnly();
+          }
         }
       } else if (next.apiKey && canEncrypt()) {
         // сохранение другой настройки попутно мигрирует ключ в зашифрованный вид
@@ -270,6 +285,7 @@ export function createStore(dir: string, onIssue?: IssueListener) {
       plaintextOnDisk = next.plaintextOnDisk;
       decodeTried = next.decodeTried;
       keyUnsaved = next.keyUnsaved;
+      manualKey = next.manualKey;
       return settings;
     },
     /** Одноразовая миграция ключа из старого settings.json после app.ready. */
@@ -310,12 +326,17 @@ export function createStore(dir: string, onIssue?: IssueListener) {
         return;
       }
       try {
-        const stored: StoredSettings = { ...settings, apiKeyEnc: safeStorage.encryptString(settings.apiKey).toString('base64') };
+        const enc = safeStorage.encryptString(settings.apiKey).toString('base64');
+        const stored: StoredSettings = { ...settings, apiKeyEnc: enc };
         delete stored.apiKey;
         write('settings.json', stored);
+        // синхронизируем все поля: незакобновленный pendingEnc после миграции
+        // приводил к потере ключа при следующем сохранении без шифрования (Н9)
+        pendingEnc = enc;
         keyEncrypted = true;
         keyPersisted = 'encrypted';
         plaintextOnDisk = false;
+        decodeTried = true;
       } catch {
         /* не critical: ключ останется в памяти, но не открытым текстом */
       }

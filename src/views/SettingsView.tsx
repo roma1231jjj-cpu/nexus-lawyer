@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type Country, type Settings, type Theme } from '../api';
 import { IconFolder, IconRefresh, IconSpark } from '../components/Icons';
 import { countryLabel, useLang, useT } from '../i18n';
@@ -84,6 +84,16 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
   };
 
   const remoteWithKey = draft.apiKey.length > 0 && !isLocal(draft.baseUrl);
+  // базовое значение ключа: пустое поле непрочитанного ключа — не изменение,
+  // уход из него не должен стирать сохранённый шифртекст (Н10)
+  const savedKeyRef = useRef(settings.apiKey);
+  savedKeyRef.current = settings.apiKey;
+  const keyDeletable = Boolean(keyState && (keyState.inMemory || keyState.persisted !== 'none'));
+
+  const deleteKey = () => {
+    if (!window.confirm(t('settings.keyDeleteConfirm'))) return;
+    void persist({ apiKey: '' });
+  };
 
   return (
     <div className="page">
@@ -145,8 +155,19 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
               value={draft.apiKey}
               placeholder={t('settings.apiKeyPlaceholder')}
               onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
-              onBlur={() => void persist({ apiKey: draft.apiKey.trim() })}
+              onBlur={() => {
+                // сохраняем только реально изменённое значение: простой вход
+                // в пустое поле непрочитанного ключа и выход из него ничего
+                // не стирает (Н10)
+                const value = draft.apiKey.trim();
+                if (value !== savedKeyRef.current) void persist({ apiKey: value });
+              }}
             />
+            {keyDeletable && (
+              <div className="row" style={{ marginTop: 8 }}>
+                <button className="btn ghost sm" onClick={deleteKey}>{t('settings.keyDelete')}</button>
+              </div>
+            )}
             <div className="hint-line">{remoteWithKey ? t('settings.keyRemoteWarning') : t('settings.keyLocalHint')}</div>
             {keyState && keyState.inMemory && keyState.persisted === 'none' && (
               <div className="hint-line" style={{ color: 'var(--warn, #b8860b)' }}>{t('settings.keySessionOnly')}</div>

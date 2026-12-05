@@ -56,6 +56,22 @@ An honest list of what the app deliberately does **not** do:
 
 The full roadmap lives in `docs/TODO.md`.
 
+## What's new in 1.0.12
+
+Reliability fixes from the second owner audit (Н1–Н16):
+
+- The deletion journal is written atomically (tmp + rename) with a backup copy; if the journal is damaged, crash cleanup stops and unknown objects are kept.
+- A damaged cases database is no longer treated as "empty": parked files are not deleted and writes are blocked until recovery.
+- A failed rollback after a write error keeps the tmp copy and the journal entry until the restore succeeds; the copy path is shown in the UI.
+- A second app instance cannot start: single-instance lock plus a cross-process profile lock.
+- The journal survives profile moves: relative paths, legacy absolute paths resolved against the new data folder.
+- Legacy `.deleting-*` leftovers are restored after a database check; unclear leftovers are kept and reported.
+- API keys: an encryption failure honestly marks the key as unsaved, manual input is not replaced by the decrypted old key, an empty unreadable field no longer wipes the ciphertext (explicit delete button with confirmation).
+- Notes: three-way merge — a note deleted while saving is not resurrected by the server response.
+- Error banners keep events during parallel initialization.
+- The file-picker token is bound to the sender window.
+- Law import: 1.0.9-style names are recognized and the import order is kept by an explicit registry, independent of the system clock.
+
 ## What's new in 1.0.11
 
 Design system v2:

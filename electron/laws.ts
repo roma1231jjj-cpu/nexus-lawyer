@@ -34,6 +34,26 @@ export type LawPack = {
 export type SearchHit = { article: Article; score: number };
 export type SearchResult = { hits: SearchHit[]; total: number; truncated: boolean };
 
+// имена импортированных пакетов: текущий формат содержит счётчик с маркером z
+// (hash-время-z<счётчик>-имя), старый 1.0.9 — только время (hash-время-имя).
+// Маркер нужен, чтобы первый сегмент имени с дефисом не считался счётчиком;
+// диапазоны: время — миллисекунды 2001-2289, счётчик — малое число (Н15)
+export const parseImportName = (name: string): { stamp: number; seq: number } | null => {
+  const stampPlausible = (value: number) => value > 1_000_000_000_000 && value < 10_000_000_000_000;
+  const withSeq = /^([0-9a-f]{10})-([0-9a-z]+)-z([0-9a-z]{1,6})-(.+)$/.exec(name);
+  if (withSeq) {
+    const stamp = Number.parseInt(withSeq[2], 36);
+    const seq = Number.parseInt(withSeq[3], 36);
+    if (stampPlausible(stamp) && seq > 0 && seq < 1_000_000) return { stamp, seq };
+  }
+  const oldFormat = /^([0-9a-f]{10})-([0-9a-z]+)-(.+)$/.exec(name);
+  if (oldFormat) {
+    const stamp = Number.parseInt(oldFormat[2], 36);
+    if (stampPlausible(stamp)) return { stamp, seq: 0 };
+  }
+  return null;
+};
+
 const STOP = new Set([
   'что', 'как', 'для', 'или', 'если', 'мне', 'меня', 'они', 'она', 'оно', 'это', 'при', 'без', 'так', 'все', 'его', 'ему',
   'был', 'была', 'быть', 'может', 'можно', 'нужно', 'надо', 'где', 'когда', 'почему', 'какой', 'какая', 'какие', 'есть',
@@ -305,33 +325,40 @@ export function createLaws(bundledDir: string, userFile: string) {
 
   const loadDir = (dir: string, replace = false) => {
     if (!fs.existsSync(dir)) return;
-    const names = fs.readdirSync(dir).filter((name) => name.endsWith('.json'));
+    const names = fs.readdirSync(dir).filter((name) => name.endsWith('.json') && name !== 'import-order.json');
     // Пользовательские пакеты применяются в порядке импорта, а не по имени:
     // имя начинается с хэша, поэтому старый пакет мог перебить новый.
-    // Приоритет — метка времени, зашитая в имя импортированного файла
-    // (<hash>-<time36>-<name>): она переживает перенос базы, где mtime
-    // у всех файлов может стать одинаковым. Для старых файлов — mtime,
-    // при равенстве — имя (стабильно, без зависимости от файловой системы).
+    // Явный реестр порядка (import-order.json) — единственный надёжный
+    // источник: имена не зависят от часов (откат системных часов не
+    // перетасовывает пакеты), а для пакетов до 1.0.12 работает разбор имени.
     if (replace) {
+      let registry = new Map<string, number>();
+      try {
+        const parsed: unknown = JSON.parse(fs.readFileSync(path.join(dir, 'import-order.json'), 'utf8'));
+        if (parsed && typeof parsed === 'object' && typeof (parsed as { files?: unknown }).files === 'object') {
+          registry = new Map(
+            Object.entries((parsed as { files: Record<string, unknown> }).files)
+              .filter((entry): entry is [string, number] => typeof entry[1] === 'number')
+          );
+        }
+      } catch {
+        /* реестра может не быть: работаем по разбору имени */
+      }
       names.sort((a, b) => {
-        // время + монотонный счётчик из имени импорта: Date.now() может
-        // совпасть у нескольких пакетов, счётчик разруливает порядок
         const meta = (name: string) => {
-          const match = /^([0-9a-f]{10})-([0-9a-z]+)-([0-9a-z]+)-/.exec(name);
-          if (match) {
-            const stamp = Number.parseInt(match[2], 36);
-            const seq = Number.parseInt(match[3], 36);
-            if (Number.isFinite(stamp) && stamp > 0) return { stamp, seq };
-          }
+          const reg = registry.get(name);
+          if (reg !== undefined) return { reg, stamp: 0, seq: 0 };
+          const parsed = parseImportName(name);
+          if (parsed) return { reg: 0, stamp: parsed.stamp, seq: parsed.seq };
           try {
-            return { stamp: fs.statSync(path.join(dir, name)).mtimeMs, seq: 0 };
+            return { reg: 0, stamp: fs.statSync(path.join(dir, name)).mtimeMs, seq: 0 };
           } catch {
-            return { stamp: 0, seq: 0 };
+            return { reg: 0, stamp: 0, seq: 0 };
           }
         };
         const left = meta(a);
         const right = meta(b);
-        return left.stamp - right.stamp || left.seq - right.seq || a.localeCompare(b);
+        return left.reg - right.reg || left.stamp - right.stamp || left.seq - right.seq || a.localeCompare(b);
       });
     }
     for (const name of names) {

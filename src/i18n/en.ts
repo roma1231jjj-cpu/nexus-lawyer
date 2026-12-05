@@ -109,6 +109,8 @@ export const en: Dict = {
  'settings.keyUnsaved': 'The new key was not saved to disk: it works until restart. Enter it again once OS encryption becomes available.',
   'settings.keyPlaintext': 'The key is stored in the settings file as plain text: enable OS encryption or erase it.',
   'settings.keyUnreadable': 'An encrypted key exists, but the system could not decrypt it, enter the key again.',
+  'settings.keyDelete': 'Erase the stored key',
+  'settings.keyDeleteConfirm': 'Erase the stored key? This cannot be undone.',
   'settings.answerLanguageHint': 'Language of the AI explanations. Law texts and document templates stay in the language of the law.',
   'settings.defaultCountryHint': 'Starting point for the search. “All countries” searches every loaded pack.',
 

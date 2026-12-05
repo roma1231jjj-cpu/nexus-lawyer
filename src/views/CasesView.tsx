@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, uid, type LegalCase } from '../api';
+import { mergeNotes } from '../notes';
 import { IconFolder, IconPaperclip, IconPlus, IconTrash } from '../components/Icons';
 import { formatDate, formatDateTime, useLang, useT } from '../i18n';
 import type { TKey } from '../i18n';
@@ -362,13 +363,13 @@ export default function CasesView({ cases, country, onChange }: Props) {
         return;
       }
       const latest = draftRef.current;
-      // сливаем по id заметок: серверные замещают совпавшие, локальные
-      // (добавленные во время запроса) остаются в конце списка
-      const serverById = new Map(result.item.notes.map((item) => [item.id, item]));
-      const localExtras = latest.notes.filter((item) => !serverById.has(item.id));
+      // трёхсторонний merge по id: база (снимок на момент запроса), локальные
+      // изменения (включая удаления) и серверный ответ. Так удалённая во время
+      // запроса заметка не возвращается из ответа сервера (Н12)
+      const mergedNotes = mergeNotes(baseNotes, latest.notes, result.item.notes);
       const next = {
         ...latest,
-        notes: latest.notes === baseNotes ? result.item.notes : [...result.item.notes, ...localExtras],
+        notes: mergedNotes,
         version: result.item.version,
         updatedAt: result.item.updatedAt
       };
