@@ -60,7 +60,7 @@ const normalize = (item: Partial<LegalCase>): LegalCase => ({
   version: Number(item.version) || 1
 });
 
-export type CaseIssue = { file: string; note: string };
+export type CaseIssue = { file: string; note: string; detail?: string };
 
 export function createCases(
   dir: string,
@@ -213,8 +213,48 @@ export function createCases(
     }
     return { state: 'missing' };
   };
-  const refuseIfBaseUncertain = () =>
-    readBase().state === 'uncertain' ? { ok: false as const, error: 'cases unavailable' } : null;
+  // одна операция — одно чтение базы: readBase() уже разбирает cases.json,
+  // второй синхронный разбор в list() на больших базах занимал половину времени
+  const rowsFromBase = (base: ReturnType<typeof readBase>) => (base.state === 'ok' ? base.rows : undefined);
+  const refuse = (base: ReturnType<typeof readBase>) =>
+    base.state === 'uncertain' ? { ok: false as const, error: 'cases unavailable' } : null;
+
+  // содержимое отложенного объекта: файл или целое дерево папки. Одинаковое
+  // имя ничего не доказывает — сравниваем фактическое содержимое (1.2)
+  const hashTree = (target: string): string | null => {
+    const stat = fs.statSync(target);
+    if (stat.isFile()) return 'f:' + crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
+    if (!stat.isDirectory()) return null;
+    const parts: string[] = [];
+    const walk = (current: string, prefix: string) => {
+      for (const entry of fs.readdirSync(current).sort()) {
+        const full = path.join(current, entry);
+        const rel = prefix ? `${prefix}/${entry}` : entry;
+        const info = fs.statSync(full);
+        if (info.isDirectory()) walk(full, rel);
+        else parts.push(`${rel}:${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`);
+      }
+    };
+    walk(target, '');
+    return 'd:' + parts.join('|');
+  };
+  const sameContent = (left: string, right: string) => {
+    try {
+      const a = hashTree(left);
+      const b = hashTree(right);
+      return a !== null && a === b;
+    } catch {
+      return false;
+    }
+  };
+  const uniqueSibling = (target: string) => {
+    const ext = path.extname(target);
+    const stem = target.slice(0, target.length - ext.length) || target;
+    for (let index = 1; ; index += 1) {
+      const candidate = `${stem}.restored-${index}${ext}`;
+      if (!fs.existsSync(candidate)) return candidate;
+    }
+  };
 
   // запись всё ещё ссылается на отложенный файл/дело? тогда откат — restore,
   // иначе база уже обновлена и tmp-копию нужно только удалить
@@ -248,9 +288,14 @@ export function createCases(
     return path.join(root(), id, ...rest);
   };
 
-  // остатки старых версий: до 1.0.9 временные копии оставались рядом с делами
-  // и вложениями под именем .deleting-*. Восстанавливаем только те, на которые
-  // ещё ссылается целая база, остальные не трогаем и сообщаем о них (Н6)
+  const suffixOf = (name: string) => {
+    const match = /\.deleting-([0-9A-Za-z-]+)$/.exec(name);
+    return match ? name.slice(0, match.index) : null;
+  };
+  // остатки старых версий двух форматов: до 1.0.9 временные копии оставались
+  // рядом с делами и вложениями — и как префикс .deleting-*, и как реальный
+  // суффикс вида doc.txt.deleting-<время>-<случайное>. Восстанавливаем только
+  // то, на что ещё ссылается целая база, остальное не трогаем и сообщаем (Н6, 1.3)
   const migrateLegacyDeleting = () => {
     const base = readBase();
     let entries: string[];
@@ -261,11 +306,27 @@ export function createCases(
     }
     const caseRow = (id: string) =>
       base.state === 'ok' ? base.rows.find((row) => (row as Partial<LegalCase>)?.id === id) : undefined;
-    for (const entry of entries.filter((name) => name.startsWith('.deleting-'))) {
-      const id = entry.slice('.deleting-'.length);
+    for (const entry of entries) {
       const parkedPath = path.join(root(), entry);
-      const originalCase = path.join(root(), id);
-      if (ID_RE.test(id) && caseRow(id) && !fs.existsSync(originalCase)) {
+      if (entry.startsWith('.deleting-')) {
+        const id = entry.slice('.deleting-'.length);
+        const originalCase = path.join(root(), id);
+        if (ID_RE.test(id) && caseRow(id) && !fs.existsSync(originalCase)) {
+          try {
+            fs.renameSync(parkedPath, originalCase);
+            onIssue?.({ file: originalCase, note: 'restored' });
+            continue;
+          } catch {
+            /* оставляем как есть и сообщаем ниже */
+          }
+        }
+        onIssue?.({ file: parkedPath, note: 'legacyLeftover' });
+        continue;
+      }
+      const caseBase = suffixOf(entry);
+      if (!caseBase) continue;
+      const originalCase = path.join(root(), caseBase);
+      if (ID_RE.test(caseBase) && caseRow(caseBase) && !fs.existsSync(originalCase)) {
         try {
           fs.renameSync(parkedPath, originalCase);
           onIssue?.({ file: originalCase, note: 'restored' });
@@ -285,15 +346,31 @@ export function createCases(
         continue;
       }
       const row = caseRow(id) as Partial<LegalCase> | undefined;
-      for (const entry of files.filter((name) => name.startsWith('.deleting-'))) {
+      for (const entry of files) {
         const parkedPath = path.join(caseDir, entry);
-        const original = path.join(caseDir, entry.slice('.deleting-'.length));
-        const referencedByBase =
+        const referenced = (original: string) =>
           base.state === 'ok' &&
           Boolean(row) &&
           Array.isArray(row?.files) &&
           row!.files.some((f) => resolveStored(String(f?.path ?? '')) === original);
-        if (referencedByBase && !fs.existsSync(original)) {
+        if (entry.startsWith('.deleting-')) {
+          const original = path.join(caseDir, entry.slice('.deleting-'.length));
+          if (referenced(original) && !fs.existsSync(original)) {
+            try {
+              fs.renameSync(parkedPath, original);
+              onIssue?.({ file: original, note: 'restored' });
+              continue;
+            } catch {
+              /* оставляем как есть и сообщаем ниже */
+            }
+          }
+          onIssue?.({ file: parkedPath, note: 'legacyLeftover' });
+          continue;
+        }
+        const fileBase = suffixOf(entry);
+        if (!fileBase) continue;
+        const original = path.join(caseDir, fileBase);
+        if (referenced(original) && !fs.existsSync(original)) {
           try {
             fs.renameSync(parkedPath, original);
             onIssue?.({ file: original, note: 'restored' });
@@ -327,20 +404,32 @@ export function createCases(
       const original = candidates[0];
       const target = path.join(tmp(), tx.name, 'data');
       try {
-        if (candidates.some((item) => fs.existsSync(item))) {
-          if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
+        const existing = candidates.find((item) => fs.existsSync(item));
+        if (existing) {
+          if (fs.existsSync(target)) {
+            if (sameContent(target, existing)) {
+              fs.rmSync(target, { recursive: true, force: true });
+            } else {
+              // по пути уже лежит другой файл, а в tmp — единственная копия
+              // прежнего содержимого: сохраняем обе версии, не выбирая молча (1.2)
+              const restored = uniqueSibling(existing);
+              fs.mkdirSync(path.dirname(restored), { recursive: true });
+              fs.renameSync(target, restored);
+              onIssue?.({ file: existing, note: 'conflict', detail: restored });
+            }
+          }
           dropTx(tx.name);
           continue;
         }
         if (fs.existsSync(target)) {
           const base = readBase();
-          if (base.state === 'uncertain') {
-            // база недоступна: решение о восстановлении/удалении откладываем,
-            // объект остаётся в tmp до успешного чтения базы (Н2)
+          if (base.state !== 'ok') {
+            // нет базы или она повреждена: отсутствие cases.json не доказывает,
+            // что удаление подтверждено, — состояние неопределённое, копию храним (1.1)
             onIssue?.({ file: original, note: 'deferred' });
             continue;
           }
-          if (stillReferenced(tx, base.state === 'ok' ? base.rows : [], candidates)) {
+          if (stillReferenced(tx, base.rows, candidates)) {
             fs.mkdirSync(path.dirname(original), { recursive: true });
             fs.renameSync(target, original);
             onIssue?.({ file: original, note: 'restored' });
@@ -367,8 +456,15 @@ export function createCases(
       return;
     }
     const known = new Set([...journal.map((tx) => tx.name), 'journal.json', 'journal.bak.json', 'journal.json.tmp']);
-    for (const name of orphans) {
-      if (known.has(name)) continue;
+    const unknown = orphans.filter((name) => !known.has(name));
+    if (!unknown.length) return;
+    if (!fs.existsSync(journalFile()) && !fs.existsSync(journalBackup())) {
+      // обоих журналов нет, а в tmp что-то лежит: состояние неопределённое,
+      // удалять нельзя — показываем путь и ждём безопасного восстановления (1.4)
+      onIssue?.({ file: journalFile(), note: 'journalMissing' });
+      return;
+    }
+    for (const name of unknown) {
       try {
         fs.rmSync(path.join(tmp(), name), { recursive: true, force: true });
       } catch {
@@ -394,8 +490,8 @@ export function createCases(
     }
   };
 
-  const list = () => {
-    const saved = store.read<unknown>('cases.json', []);
+  const list = (presetRows?: unknown[]) => {
+    const saved = presetRows ?? store.read<unknown>('cases.json', []);
     const rows = Array.isArray(saved) ? saved : [];
     let migrated = false;
     const items = rows
@@ -430,9 +526,10 @@ export function createCases(
   };
 
   const save = (raw: Partial<LegalCase>) => {
-    const blocked = refuseIfBaseUncertain();
+    const base = readBase();
+    const blocked = refuse(base);
     if (blocked) return blocked;
-    const items = list();
+    const items = list(rowsFromBase(base));
     // не обрезаем заметки/файлы молча: лучше честно отказать, чем потерять
     // часть данных при следующем сохранении
     if (Array.isArray(raw.notes) && raw.notes.length > 200) {
@@ -463,9 +560,10 @@ export function createCases(
 
   const remove = (id: string) => {
     if (!ID_RE.test(id)) return { ok: false as const, error: 'bad id' };
-    const blocked = refuseIfBaseUncertain();
+    const base = readBase();
+    const blocked = refuse(base);
     if (blocked) return blocked;
-    const items = list();
+    const items = list(rowsFromBase(base));
     const next = items.filter((entry) => entry.id !== id);
     if (next.length === items.length) return { ok: false as const, error: 'not found' };
     // Папку сначала переименовываем в приватный tmp: если запись базы
@@ -508,9 +606,10 @@ export function createCases(
 
   const appendNote = (id: string, text: string) => {
     if (!ID_RE.test(id)) return { ok: false as const, error: 'bad id' };
-    const blocked = refuseIfBaseUncertain();
+    const base = readBase();
+    const blocked = refuse(base);
     if (blocked) return blocked;
-    const items = list();
+    const items = list(rowsFromBase(base));
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found' };
     if (item.notes.length >= 200) return { ok: false as const, error: 'notes limit 200' };
@@ -523,9 +622,10 @@ export function createCases(
 
   const attach = (id: string, sources: string[]) => {
     if (!ID_RE.test(id)) return { ok: false as const, error: 'bad id', files: [] as CaseFile[] };
-    const blocked = refuseIfBaseUncertain();
+    const base = readBase();
+    const blocked = refuse(base);
     if (blocked) return { ...blocked, files: [] as CaseFile[] };
-    const items = list();
+    const items = list(rowsFromBase(base));
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found', files: [] as CaseFile[] };
     if (item.files.length + sources.length > 200) {
@@ -585,9 +685,10 @@ export function createCases(
 
   const removeFile = (id: string, target: string) => {
     if (!ID_RE.test(id)) return { ok: false as const, error: 'bad id' };
-    const blocked = refuseIfBaseUncertain();
+    const base = readBase();
+    const blocked = refuse(base);
     if (blocked) return blocked;
-    const items = list();
+    const items = list(rowsFromBase(base));
     const item = items.find((entry) => entry.id === id);
     if (!item) return { ok: false as const, error: 'not found' };
     const full = resolveStored(target);
