@@ -58,6 +58,8 @@ export default function App() {
   const [issues, setIssues] = useState<AppIssue[]>([]);
   const [draft, setDraft] = useState('');
   const requestRef = useRef<string | null>(null);
+  const chunkBufferRef = useRef<{ requestId: string; delta: string }[]>([]);
+  const flushChunksRef = useRef<() => void>(() => undefined);
   const generationRef = useRef(0);
   const queuedRef = useRef<{ id: string; text: string; country: string }[]>([]);
   const [queue, setQueue] = useState<{ id: string; text: string }[]>([]);
@@ -158,13 +160,36 @@ export default function App() {
       if (!issue) return;
       setIssues((prev) => mergeIssues(prev, [issue]));
     }) ?? (() => () => undefined);
+    // фрагменты потока ИИ собираются в буфер и применяются одним кадром:
+    // обновлять всё дерево на каждый чанк не нужно, полный порядок сохраняется (3.6)
+    let frame = 0;
+    const flushChunks = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      const events = chunkBufferRef.current;
+      chunkBufferRef.current = [];
+      if (!events.length) return;
+      let next = messagesRef.current;
+      for (const event of events) {
+        if (requestRef.current !== event.requestId) continue;
+        next = next.map((msg) => (msg.id === event.requestId ? { ...msg, text: msg.text + event.delta } : msg));
+      }
+      messagesRef.current = next;
+      setMessages(next);
+    };
+    flushChunksRef.current = flushChunks;
     const offChunk = api.onChunk(({ requestId, delta }) => {
       if (requestRef.current !== requestId) return;
       // ref — источник истины для очереди: без него следующий вопрос видел
       // устаревший текст, пока чанки шли только в состояние React
-      const next = messagesRef.current.map((msg) => (msg.id === requestId ? { ...msg, text: msg.text + delta } : msg));
-      messagesRef.current = next;
-      setMessages(next);
+      chunkBufferRef.current.push({ requestId, delta });
+      if (typeof requestAnimationFrame !== 'function') {
+        flushChunks();
+        return;
+      }
+      if (!frame) frame = requestAnimationFrame(flushChunks);
     });
     const offUpdate = api.onUpdate((status) => setUpdate(status));
     return () => {
@@ -256,6 +281,8 @@ export default function App() {
       try {
         const result = await api.chat({ requestId, messages: history, query: text, country: targetCountry });
         if (generationRef.current !== generation) return;
+        // перед завершением применяем оставшиеся в буфере фрагменты (3.6)
+        flushChunksRef.current();
         finish((msg) => ({
           ...msg,
           text: result.text || (result.cancelled ? t('chat.cancelled') : t('chat.emptyAnswer')),
@@ -315,6 +342,9 @@ export default function App() {
   const stop = useCallback(async () => {
     const current = requestRef.current;
     generationRef.current += 1;
+    // сначала применяем незадействованные фрагменты потока, потом снимаем
+    // блокировку: после обнуления requestRef буфер уже не применится (3.6)
+    flushChunksRef.current();
     // снимаем блокировку сразу: иначе новое сообщение успевает попасть в
     // очередь и теряется при её очистке в конце остановки
     requestRef.current = null;
