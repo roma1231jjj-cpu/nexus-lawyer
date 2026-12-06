@@ -5,9 +5,14 @@ import path from 'node:path';
 
 const root = path.resolve(path.dirname(process.argv[1] ?? '.'), '..');
 const buildDir = path.join(root, 'build');
-const logoPath = 'E:/Nexus-Agency/departments/logos/v2-yurist-2.svg';
+// исходник логотипа лежит в репозитории: генерация должна повторяться в любой среде (1.11)
+const logoPath = path.join(root, 'resources', 'icon.svg');
 const sizes = [512, 256, 128, 64, 48, 32, 24, 16];
 
+if (!fs.existsSync(logoPath)) {
+  console.error(`не найден исходник логотипа: ${logoPath}`);
+  process.exit(1);
+}
 const svg = fs.readFileSync(logoPath, 'utf8')
   .replace(/width="\d+"/, 'width="100%"')
   .replace(/height="\d+"/, 'height="100%"');

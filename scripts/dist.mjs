@@ -11,6 +11,20 @@ const jobs = [
 
 const cli = path.join('node_modules', 'electron-builder', 'cli.js');
 
+// контроль иконки: сборка перезаписывала многослойный ICO однослойным (1.11)
+const iconPath = path.join('build', 'icon.ico');
+try {
+  const header = fs.readFileSync(iconPath).subarray(0, 6);
+  const entries = header.readUInt16LE(4);
+  if (header.readUInt16LE(0) !== 0 || header.readUInt16LE(2) !== 1 || entries < 2) {
+    throw new Error(`неожиданный формат icon.ico (${entries} записей), ожидается многослойный`);
+  }
+  console.log(`icon.ico: ${entries} размеров — ок`);
+} catch (error) {
+  console.error('icon.ico не прошёл проверку:', error.message);
+  process.exit(1);
+}
+
 for (const job of jobs) {
   fs.rmSync(job.out, { recursive: true, force: true });
   console.log(`\n=== ${job.hint} -> ${job.out}`);

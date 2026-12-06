@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img">
+<g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M32 9 L51 16 V31 C51 42 43 49 32 55 C21 49 13 42 13 31 V16 Z" stroke="#EDEEF0"/>
+        <text x="32" y="41" text-anchor="middle" font-family="Golos Text, Segoe UI, sans-serif" font-size="27" font-weight="600" fill="#E8A33D" stroke="none">&#167;</text></g>
+</svg>
