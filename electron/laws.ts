@@ -38,13 +38,29 @@ export type SearchResult = { hits: SearchHit[]; total: number; truncated: boolea
 // (hash-время-z<счётчик>-имя), старый 1.0.9 — только время (hash-время-имя).
 // Маркер нужен, чтобы первый сегмент имени с дефисом не считался счётчиком;
 // диапазоны: время — миллисекунды 2001-2289, счётчик — малое число (Н15)
-export const parseImportName = (name: string): { stamp: number; seq: number } | null => {
+export const parseImportName = (
+  name: string,
+  legacySeq = false
+): { stamp: number; seq: number; disputed?: boolean } | null => {
   const stampPlausible = (value: number) => value > 1_000_000_000_000 && value < 10_000_000_000_000;
   const withSeq = /^([0-9a-f]{10})-([0-9a-z]+)-z([0-9a-z]{1,6})-(.+)$/.exec(name);
   if (withSeq) {
     const stamp = Number.parseInt(withSeq[2], 36);
     const seq = Number.parseInt(withSeq[3], 36);
     if (stampPlausible(stamp) && seq > 0 && seq < 1_000_000) return { stamp, seq };
+  }
+  // 1.0.11: hash-время-счётчик-имя без маркера z. Имя файла, начинающееся с
+  // короткого блока букв с дефисом, неотличимо от счётчика: разрешаем по
+  // наличию import.seq прежней версии, спорные помечаем и показываем (1.10)
+  const counter = /^([0-9a-f]{10})-([0-9a-z]+)-([0-9a-z]{1,6})-(.+)$/.exec(name);
+  if (counter) {
+    const stamp = Number.parseInt(counter[2], 36);
+    const seq = Number.parseInt(counter[3], 36);
+    if (stampPlausible(stamp) && seq > 0 && seq < 1_000_000) {
+      // без счётчика прежней версии счётчиком могло оказаться начало имени:
+      // консервативно считаем старым форматом и помечаем спорное имя (1.10)
+      return legacySeq ? { stamp, seq } : { stamp, seq: 0, disputed: true };
+    }
   }
   const oldFormat = /^([0-9a-f]{10})-([0-9a-z]+)-(.+)$/.exec(name);
   if (oldFormat) {
@@ -256,7 +272,14 @@ export function validatePack(pack: unknown): { articles: Article[]; countries: C
   return { articles, countries, errors };
 }
 
-export function createLaws(bundledDir: string, userFile: string) {
+export function createLaws(
+  bundledDir: string,
+  userFile: string,
+  opts?: {
+    legacySeq?: string;
+    onIssue?: (issue: { file: string; note: string }) => void;
+  }
+) {
   const articles: Article[] = [];
   const countries = new Map<string, Country>();
   let df = new Map<string, number>();
@@ -268,6 +291,11 @@ export function createLaws(bundledDir: string, userFile: string) {
     tagTokens: Set<string>;
     bodyTokens: Set<string>;
   }[] = [];
+
+  // производные списки не пересобираем на каждый вызов: сбрасываются при
+  // любой смене состава норм, наружу отдаётся копия (3.4)
+  const countryCache = new Map<string, Article[]>();
+  const invalidateDerived = () => countryCache.clear();
 
   const makeEntry = (article: Article) => ({
     article,
@@ -344,21 +372,43 @@ export function createLaws(bundledDir: string, userFile: string) {
       } catch {
         /* реестра может не быть: работаем по разбору имени */
       }
+      // счётчик прежней версии разрешает неоднозначность имён 1.0.11 (1.10)
+      let legacyCounter = false;
+      try {
+        legacyCounter = Boolean(opts?.legacySeq && fs.existsSync(opts.legacySeq));
+      } catch {
+        legacyCounter = false;
+      }
+      // метаданные считаем один раз, а не в каждом сравнении компаратора
+      type Meta = { reg: number | undefined; stamp: number; seq: number; disputed: boolean };
+      const metas = new Map<string, Meta>();
+      for (const name of names) {
+        const reg = registry.get(name);
+        if (reg !== undefined) {
+          metas.set(name, { reg, stamp: 0, seq: 0, disputed: false });
+          continue;
+        }
+        const parsed = parseImportName(name, legacyCounter);
+        if (parsed) {
+          metas.set(name, { reg: undefined, stamp: parsed.stamp, seq: parsed.seq, disputed: parsed.disputed === true });
+          if (parsed.disputed) opts?.onIssue?.({ file: path.join(dir, name), note: 'ambiguousImport' });
+          continue;
+        }
+        try {
+          metas.set(name, { reg: undefined, stamp: fs.statSync(path.join(dir, name)).mtimeMs, seq: 0, disputed: false });
+        } catch {
+          metas.set(name, { reg: undefined, stamp: 0, seq: 0, disputed: false });
+        }
+      }
       names.sort((a, b) => {
-        const meta = (name: string) => {
-          const reg = registry.get(name);
-          if (reg !== undefined) return { reg, stamp: 0, seq: 0 };
-          const parsed = parseImportName(name);
-          if (parsed) return { reg: 0, stamp: parsed.stamp, seq: parsed.seq };
-          try {
-            return { reg: 0, stamp: fs.statSync(path.join(dir, name)).mtimeMs, seq: 0 };
-          } catch {
-            return { reg: 0, stamp: 0, seq: 0 };
-          }
-        };
-        const left = meta(a);
-        const right = meta(b);
-        return left.reg - right.reg || left.stamp - right.stamp || left.seq - right.seq || a.localeCompare(b);
+        const left = metas.get(a);
+        const right = metas.get(b);
+        return (
+          (left?.reg ?? 0) - (right?.reg ?? 0) ||
+          (left?.stamp ?? 0) - (right?.stamp ?? 0) ||
+          (left?.seq ?? 0) - (right?.seq ?? 0) ||
+          a.localeCompare(b)
+        );
       });
     }
     for (const name of names) {
@@ -368,6 +418,7 @@ export function createLaws(bundledDir: string, userFile: string) {
         /* повреждённый пакет пропускаем */
       }
     }
+    invalidateDerived();
   };
 
   loadDir(bundledDir);
@@ -381,6 +432,7 @@ export function createLaws(bundledDir: string, userFile: string) {
 
   const countryList = () =>
     [...countries.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+
 
   const totalByCountry = () => {
     const map: Record<string, { name: string; flag: string; count: number }> = {};
@@ -441,14 +493,18 @@ export function createLaws(bundledDir: string, userFile: string) {
     };
   };
 
-  const byCountry = (country: string) =>
-    (country === 'ALL' ? articles.slice() : articles.filter((article) => article.country === country))
-      .sort(
-        (a, b) =>
-          a.country.localeCompare(b.country) ||
-          a.code.localeCompare(b.code, 'ru') ||
-          compareNumbers(a.number, b.number)
-      );
+  const byCountry = (country: string) => {
+    const cached = countryCache.get(country);
+    if (cached) return [...cached];
+    const computed = (country === 'ALL' ? articles.slice() : articles.filter((article) => article.country === country)).sort(
+      (a, b) =>
+        a.country.localeCompare(b.country) ||
+        a.code.localeCompare(b.code, 'ru') ||
+        compareNumbers(a.number, b.number)
+    );
+    countryCache.set(country, computed);
+    return [...computed];
+  };
 
   // для «всех стран» вкладки собираем по стране, иначе — по кодексу
   const codesByCountry = (country: string) => {
@@ -471,7 +527,8 @@ export function createLaws(bundledDir: string, userFile: string) {
     ] as const) {
       if (!fs.existsSync(dir)) continue;
       for (const name of fs.readdirSync(dir)) {
-        if (!name.endsWith('.json')) continue;
+        // реестр порядка импорта — служебный файл, а не пользовательский пакет (1.8)
+        if (!name.endsWith('.json') || name === 'import-order.json') continue;
         try {
           const parsed = validatePack(JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')));
           list.push({ file: name, articles: parsed.articles.length, errors: parsed.errors, dir: flag });
@@ -492,11 +549,14 @@ export function createLaws(bundledDir: string, userFile: string) {
     codesByCountry,
     packs,
     addArticle(article: Article, replace = false) {
-      return absorb({ articles: [article] }, replace);
+      const added = absorb({ articles: [article] }, replace);
+      invalidateDerived();
+      return added;
     },
     importPack(pack: unknown, replace = false) {
       const parsed = validatePack(pack);
       const added = absorb({ countries: parsed.countries, articles: parsed.articles }, replace);
+      invalidateDerived();
       return { added, skipped: parsed.articles.length - added, errors: parsed.errors };
     },
     reload() {
@@ -506,6 +566,7 @@ export function createLaws(bundledDir: string, userFile: string) {
       countries.clear();
       loadDir(bundledDir);
       loadDir(userFile, true);
+      invalidateDerived();
     }
   };
 }

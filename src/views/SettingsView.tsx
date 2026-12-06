@@ -158,9 +158,16 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
               onBlur={() => {
                 // сохраняем только реально изменённое значение: простой вход
                 // в пустое поле непрочитанного ключа и выход из него ничего
-                // не стирает (Н10)
+                // не стирает (Н10). Очищенное поле — это запрос удаления:
+                // записываем на диск только после подтверждения (1.7)
                 const value = draft.apiKey.trim();
-                if (value !== savedKeyRef.current) void persist({ apiKey: value });
+                if (value === savedKeyRef.current) return;
+                if (!value) {
+                  if (window.confirm(t('settings.keyDeleteConfirm'))) void persist({ apiKey: '' });
+                  else setDraft((prev) => ({ ...prev, apiKey: savedKeyRef.current }));
+                  return;
+                }
+                void persist({ apiKey: value });
               }}
             />
             {keyDeletable && (

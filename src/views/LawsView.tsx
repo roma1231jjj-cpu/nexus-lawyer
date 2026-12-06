@@ -208,7 +208,7 @@ export default function LawsView({ countries, counts, total, country, onCountry,
                       {pack.file}
                     </span>
                     <span className="num dim">{pack.articles}</span>
-                    {pack.dir === 'user' && (
+                    {pack.dir === 'user' && pack.file !== 'import-order.json' && (
                       <button className="mini-btn" onClick={() => void removePack(pack.file)} title={t('laws.packRemove')}>
                         <IconTrash size={12} />
                       </button>

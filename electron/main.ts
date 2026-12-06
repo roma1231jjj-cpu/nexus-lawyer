@@ -7,6 +7,7 @@ import { createLaws } from './laws';
 import { buildSources, buildSystemPrompt, listModels, offlineAnswer, streamChat, type ChatMessage } from './ai';
 import { getTemplates } from './docs';
 import { createCases } from './cases';
+import { acquireProfileLock, type LockResult } from './profile-lock';
 import { createUpdater, REPO, type UpdateStatus } from './updater';
 import { resolveLang, tr } from './i18n';
 
@@ -23,36 +24,30 @@ const reportIssue = (issue: { file: string; backup?: string; blocked?: boolean; 
   send('store:issues', issue);
 };
 
-// межпроцессная блокировка профиля: два процесса с общим userData меняют
-// журнал и cases.json вразнобой и уничтожают незавершённые операции друг друга (Н4)
-const acquireProfileLock = (dir: string) => {
-  const lockPath = path.join(dir, 'profile.lock');
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-  } catch {
-    return null;
-  }
-  let stale = 0;
-  try {
-    stale = Number.parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10) || 0;
-  } catch {
-    // лока ещё нет — считаем профиль свободным
-  }
-  try {
-    if (stale && stale !== process.pid) {
-      try {
-        process.kill(stale, 0);
-        return null; // владелец жив: вторую копию не пускаем
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EPERM') return null;
-        // процесс мёртв: забираем устаревший лок
-      }
+// межпроцессная блокировка профиля живёт в electron/profile-lock.ts (1.5):
+// при отказе показываем диагностическое окно, а не закрываем программу молча
+const showProfileLockDialog = (lock: Exclude<LockResult, { status: 'acquired' }>) => {
+  const language = (() => {
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8'));
+      return parsed && typeof parsed === 'object' && (parsed as { language?: unknown }).language === 'en' ? 'en' : 'ru';
+    } catch {
+      return 'ru';
     }
-    fs.rmSync(lockPath, { force: true });
-    fs.writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
-    return { release: () => { try { fs.unlinkSync(lockPath); } catch { /* ignore */ } } };
+  })();
+  try {
+    dialog.showMessageBoxSync({
+      type: 'error',
+      title: 'Nexus-Юрист / Nexus-Lawyer',
+      message: tr(resolveLang(language), 'app.profileLockedTitle'),
+      detail:
+        lock.status === 'busy'
+          ? tr(resolveLang(language), 'app.profileLockedBody', { file: lock.file, owner: lock.owner ?? '' })
+          : tr(resolveLang(language), 'app.profileLockError', { file: lock.file, reason: lock.reason })
+    });
   } catch {
-    return null;
+    /* окружение без GUI: остаётся честное сообщение в консоли */
+    console.error('profile lock failed:', lock.status, lock.file);
   }
 };
 
@@ -75,17 +70,28 @@ if (!app.requestSingleInstanceLock()) {
       win.focus();
     }
   });
-  profileLock = acquireProfileLock(app.getPath('userData'));
-  if (!profileLock) {
-    app.quit();
-  } else {
+  profileLock = null;
+  const lock = acquireProfileLock(app.getPath('userData'));
+  if (lock.status === 'acquired') {
+    profileLock = lock.lock;
     app.on('quit', () => profileLock?.release());
+  } else {
+    showProfileLockDialog(lock);
+    app.quit();
+  }
+  if (profileLock) {
     store = createStore(app.getPath('userData'), reportIssue);
     // trNow объявлен на уровне модуля: sweep выполняется прямо при
     // создании cases и может отдать issue до готовности остальных обработчиков
     laws = createLaws(
       path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'laws'),
-      path.join(app.getPath('userData'), 'laws-user')
+      path.join(app.getPath('userData'), 'laws-user'),
+      {
+        // счётчик импорта прежней версии: по его наличию разрешаем неоднозначность
+        // имён 1.0.11 (hash-время-счётчик-имя) против 1.0.9 (1.10)
+        legacySeq: path.join(app.getPath('userData'), 'import.seq'),
+        onIssue: (issue) => reportIssue({ file: issue.file, note: trNow('app.importOrderAmbiguous', { file: path.basename(issue.file) }) })
+      }
     );
     cases = createCases(app.getPath('userData'), store, (issue) => {
       if (issue.note === 'restored') {
@@ -100,6 +106,13 @@ if (!app.requestSingleInstanceLock()) {
         reportIssue({ file: issue.file, note: trNow('app.rollbackPending', { file: path.basename(issue.file) }) });
       } else if (issue.note === 'legacyLeftover') {
         reportIssue({ file: issue.file, note: trNow('app.legacyLeftover', { file: path.basename(issue.file) }) });
+      } else if (issue.note === 'conflict') {
+        reportIssue({
+          file: issue.file,
+          note: trNow('app.caseConflict', { file: path.basename(issue.file), copy: path.basename(issue.detail ?? '') })
+        });
+      } else if (issue.note === 'journalMissing') {
+        reportIssue({ file: issue.file, note: trNow('app.journalMissing', { file: issue.file }) });
       }
     });
     updater = createUpdater(
@@ -150,19 +163,25 @@ const revokePick = (token: unknown, senderId: number) => {
 // поэтому монотонность держит счётчик в файле, а не Date.now() (Н15, Н16)
 type ImportRegistry = { last: number; files: Record<string, number> };
 const importRegistryFile = (userDir: string) => path.join(userDir, 'import-order.json');
-const readImportRegistry = (userDir: string): ImportRegistry => {
+const emptyRegistry = (): ImportRegistry => ({ last: 0, files: {} });
+const readImportRegistry = (userDir: string): { reg: ImportRegistry; broken: boolean } => {
+  const target = importRegistryFile(userDir);
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(importRegistryFile(userDir), 'utf8'));
-    if (parsed && typeof parsed === 'object' && typeof (parsed as ImportRegistry).last === 'number' && typeof (parsed as ImportRegistry).files === 'object') {
-      return parsed as ImportRegistry;
+    const parsed: unknown = JSON.parse(fs.readFileSync(target, 'utf8'));
+    const holder = parsed as Partial<ImportRegistry>;
+    if (
+      parsed && typeof parsed === 'object' && typeof holder.last === 'number' &&
+      holder.files && typeof holder.files === 'object' && !Array.isArray(holder.files)
+    ) {
+      return { reg: parsed as ImportRegistry, broken: false };
     }
   } catch {
-    /* реестра ещё нет */
+    /* реестра может не быть или он повреждён */
   }
-  return { last: 0, files: {} };
+  return { reg: emptyRegistry(), broken: fs.existsSync(target) };
 };
 const nextImportSeq = (userDir: string) => {
-  const reg = readImportRegistry(userDir);
+  const { reg } = readImportRegistry(userDir);
   let legacy = 0;
   try {
     legacy = Number.parseInt(fs.readFileSync(path.join(path.dirname(userDir), 'import.seq'), 'utf8').trim(), 10) || 0;
@@ -172,12 +191,25 @@ const nextImportSeq = (userDir: string) => {
   return Math.max(reg.last, legacy, ...Object.values(reg.files), 0) + 1;
 };
 const rememberImport = (userDir: string, name: string, seq: number) => {
-  const reg = readImportRegistry(userDir);
+  const { reg } = readImportRegistry(userDir);
   reg.last = Math.max(reg.last, seq);
   reg.files[name] = seq;
   const staged = importRegistryFile(userDir) + '.tmp';
   fs.writeFileSync(staged, JSON.stringify(reg, null, 2), 'utf8');
   fs.renameSync(staged, importRegistryFile(userDir));
+};
+// повреждённый реестр нельзя молча сбрасывать: сохраняем копию и предупреждаем (1.9)
+const quarantineImportRegistry = (userDir: string) => {
+  const { broken } = readImportRegistry(userDir);
+  if (!broken) return;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backup = `${importRegistryFile(userDir)}.corrupt-${stamp}`;
+  try {
+    fs.renameSync(importRegistryFile(userDir), backup);
+    reportIssue({ file: 'laws-user/import-order.json', backup, note: trNow('app.importOrderBroken') });
+  } catch {
+    reportIssue({ file: 'laws-user/import-order.json', blocked: true, note: trNow('app.importOrderBroken') });
+  }
 };
 
 const overlayColors: Record<string, { color: string; symbolColor: string }> = {
@@ -440,7 +472,8 @@ function registerIpc() {
   ipcMain.handle('laws:pack-remove', (_event, name: string) => {
     const safe = path.basename(String(name ?? ''));
     const target = path.join(app.getPath('userData'), 'laws-user', safe);
-    if (!safe.endsWith('.json') || !fs.existsSync(target)) return { ok: false };
+    // реестр порядка импорта — служебный файл: его удаление ломает порядок норм (1.8)
+    if (safe === 'import-order.json' || !safe.endsWith('.json') || !fs.existsSync(target)) return { ok: false };
     try {
       fs.rmSync(target, { force: true });
       laws.reload();
@@ -458,6 +491,7 @@ function registerIpc() {
     if (result.canceled) return { imported: 0, skipped: 0, failed: 0, canceled: true, files: [] };
     const dir = path.join(app.getPath('userData'), 'laws-user');
     fs.mkdirSync(dir, { recursive: true });
+    quarantineImportRegistry(dir);
     let imported = 0;
     let skipped = 0;
     let failed = 0;
@@ -483,7 +517,18 @@ function registerIpc() {
         try {
           rememberImport(dir, path.basename(target), seq);
         } catch {
-          // без реестра порядок выдерживает имя со счётчиком — не блокируем импорт
+          // транзакционность (1.9): пакет без записи реестра сортировался бы раньше
+          // всех зарегистрированных, и старый пакет перебил бы его уже при reload.
+          // Откатываем копию и честно сообщаем об ошибке
+          try {
+            fs.rmSync(target, { force: true });
+            fs.rmSync(importRegistryFile(dir) + '.tmp', { force: true });
+          } catch {
+            reportIssue({ file: target, note: trNow('app.importOrderPending') });
+          }
+          failed += 1;
+          files.push({ name: base, added: 0, skipped: 0, errors: [trNow('app.importOrderFailed')] });
+          continue;
         }
         imported += outcome.added;
         skipped += outcome.skipped;
