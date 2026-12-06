@@ -31,6 +31,11 @@ const aiModule = await load('electron/ai.ts', 'ai');
 
 const bundled = path.join(root, 'resources', 'laws');
 const makeLaws = (extraDir) => lawsModule.createLaws(bundled, extraDir);
+const makeLawsWithLegacySeq = (extraDir) => {
+  const seqFile = path.join(outdir, 'legacy-import.seq');
+  fs.writeFileSync(seqFile, '42', 'utf8');
+  return lawsModule.createLaws(bundled, extraDir, { legacySeq: seqFile });
+};
 
 const settings = {
   baseUrl: 'http://127.0.0.1:11434/v1',
@@ -536,23 +541,142 @@ test('вложение с .deleting- в имени не трогается уб�
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('подтверждённое удаление не возвращается восстановлением после краша', () => {
+test('подтверждённое удаление (база на месте) не возвращается восстановлением после краша', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
   const dataDir = path.join(root, 'data');
-  fs.mkdirSync(path.join(dataDir, 'cases'), { recursive: true });
   fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1', 'data'), { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data', 'doc.txt'), 'doc', 'utf8');
+  // база записана (удаление подтверждено), остался только незакрытый журнал
+  fs.writeFileSync(path.join(dataDir, 'cases.json'), '[]', 'utf8');
   fs.writeFileSync(path.join(dataDir, 'tmp', 'journal.json'), JSON.stringify([
     { name: 'park-1', original: path.join(dataDir, 'cases', 'case-1'), kind: 'case', caseId: 'case-1' }
   ]), 'utf8');
-  let data = [];
-  const store = { read: () => data, write: (_name, value) => { data = value; } };
   const notes = [];
-  casesModule.createCases(dataDir, store, (issue) => notes.push(issue));
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => notes.push(issue));
   assert.equal(fs.existsSync(path.join(dataDir, 'cases', 'case-1')), false, 'удалённое дело вернулось после подтверждённого удаления');
   assert.equal(fs.existsSync(path.join(dataDir, 'tmp', 'park-1')), false, 'tmp-копия не убрана');
   assert.ok(notes.some((issue) => issue.note === 'stale'), 'остаток не зафиксирован как убранный');
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('отсутствующая база при pending-операции не считается подтверждением удаления (1.1)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data'), 'doc', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'journal.json'), JSON.stringify([
+    { name: 'park-1', original: 'cases/case-1/doc.txt', kind: 'file', caseId: 'case-1' }
+  ]), 'utf8');
+  const notes = [];
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => notes.push(issue));
+  assert.equal(
+    fs.readFileSync(path.join(dataDir, 'tmp', 'park-1', 'data'), 'utf8'),
+    'doc',
+    'копия удалена по отсутствующей базе: missing — не доказательство подтверждённого удаления'
+  );
+  assert.ok(notes.some((issue) => issue.note === 'deferred'), 'о неопределённом состоянии не сообщено');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('конфликт содержимого: сохраняются обе версии, ничего не удаляется молча (1.2)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data'), 'старое содержимое', 'utf8');
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'новое содержимое', 'utf8');
+  fs.writeFileSync(
+    path.join(dataDir, 'tmp', 'journal.json'),
+    JSON.stringify([{ name: 'park-1', original: 'cases/case-1/doc.txt', kind: 'file', caseId: 'case-1' }]),
+    'utf8'
+  );
+  const notes = [];
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => notes.push(issue));
+  assert.equal(
+    fs.readFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'utf8'),
+    'новое содержимое',
+    'оригинал затёрт'
+  );
+  assert.equal(
+    fs.readFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.restored-1.txt'), 'utf8'),
+    'старое содержимое',
+    'tmp-версия потеряна без сравнения содержимого'
+  );
+  assert.ok(notes.some((issue) => issue.note === 'conflict'), 'о конфликте не сообщено');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('одинаковое содержимое оригинала и tmp-копии считается подтверждением (1.2)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cases-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data'), 'same', 'utf8');
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'same', 'utf8');
+  fs.writeFileSync(
+    path.join(dataDir, 'tmp', 'journal.json'),
+    JSON.stringify([{ name: 'park-1', original: 'cases/case-1/doc.txt', kind: 'file', caseId: 'case-1' }]),
+    'utf8'
+  );
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} });
+  assert.equal(fs.existsSync(path.join(dataDir, 'tmp', 'park-1')), false, 'дубликат не убран при равном содержимом');
+  assert.equal(fs.readFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'utf8'), 'same');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('остаток 1.0.9 с реальным суффиксом восстанавливается по базе (1.3)', () => {
+  const dataDir = path.join(outdir, `h13-${Date.now()}`);
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt.deleting-9f8e7d-1a2b3c'), 'doc', 'utf8');
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-2.deleting-1a2b3c-9f8e7d'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'cases', 'case-2.deleting-1a2b3c-9f8e7d', 'doc.txt'), 'doc2', 'utf8');
+  // имя пользователя, похожее на остаток: не должно переименовываться молча
+  fs.writeFileSync(path.join(dataDir, 'cases', 'case-1', 'notes.deleting-draft-final'), 'user', 'utf8');
+  const row = (id) => ({
+    id, title: 'T', client: 'C', status: 'open', country: 'RU', summary: '', notes: [],
+    files: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), version: 1
+  });
+  const rows = [
+    { ...row('case-1'), files: [{ name: 'doc.txt', path: 'cases/case-1/doc.txt', size: 3, addedAt: new Date().toISOString() }] },
+    row('case-2')
+  ];
+  fs.writeFileSync(path.join(dataDir, 'cases.json'), JSON.stringify(rows), 'utf8');
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => rows, write: () => {} }, (issue) => issues.push(issue));
+  assert.equal(fs.readFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt'), 'utf8'), 'doc', 'вложение с суффиксом 1.0.9 не восстановлено');
+  assert.equal(fs.existsSync(path.join(dataDir, 'cases', 'case-2', 'doc.txt')), true, 'дело с суффиксом 1.0.9 не восстановлено');
+  assert.equal(
+    fs.readFileSync(path.join(dataDir, 'cases', 'case-1', 'notes.deleting-draft-final'), 'utf8'),
+    'user',
+    'пользовательский файл с .deleting- переименован без согласия'
+  );
+  assert.equal(issues.filter((issue) => issue.note === 'restored').length, 2, 'восстановления не зафиксированы');
+  assert.ok(issues.filter((issue) => issue.note === 'legacyLeftover').some((issue) => issue.file.includes('notes.deleting')));
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('обоих журналов нет, но в tmp лежит контейнер: состояние неопределённое (1.4)', () => {
+  const dataDir = path.join(outdir, `h14-${Date.now()}`);
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data', 'doc.txt'), 'doc', 'utf8');
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => issues.push(issue));
+  assert.equal(
+    fs.readFileSync(path.join(dataDir, 'tmp', 'park-1', 'data', 'doc.txt'), 'utf8'),
+    'doc',
+    'контейнер без журнала удалён как бесхозный'
+  );
+  assert.ok(issues.some((issue) => issue.note === 'journalMissing'), 'об отсутствии журналов не сообщено');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('пустой tmp при отсутствующих журналах не поднимает тревогу (1.4)', () => {
+  const dataDir = path.join(outdir, `h14b-${Date.now()}`);
+  fs.mkdirSync(path.join(dataDir, 'tmp'), { recursive: true });
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => issues.push(issue));
+  assert.ok(!issues.some((issue) => issue.note === 'journalMissing'));
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
 test('обычное удаление паркует файл в приватный tmp, а не рядом с вложением', () => {
@@ -1072,10 +1196,72 @@ test('keepAsIs не записывает новый ключ открытым т
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('повторное сохранение другой настройки не записывает новый ключ открытым текстом (1.6)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-h16-'));
+  fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ apiKey: 'OLD-PLAIN', theme: 'midnight' }), 'utf8');
+  const store = storeModule.createStore(root);
+  store.saveSettings({ apiKey: 'NEW', theme: 'midnight' });
+  store.saveSettings({ theme: 'ivory' });
+  const onDisk = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8'));
+  assert.equal(onDisk.apiKey, 'OLD-PLAIN', 'новый ключ записан открытым текстом при сохранении темы');
+  assert.equal(onDisk.apiKeyEnc, undefined);
+  assert.equal(store.getSettings().apiKey, 'NEW');
+  assert.equal(store.keyInfo().unsaved, true, 'статус не показывает, что новый ключ не сохранён');
+  assert.equal(store.keyInfo().persisted, 'plaintext');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+// --- 1.5: атомарный лок профиля ---
+const lockModule = await load('electron/profile-lock.ts', 'profile-lock');
+
+test('второй процесс не захватывает живой лок, мёртвый — забирает (1.5)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-lock-'));
+  const first = lockModule.acquireProfileLock(dir, { pid: 100, executable: 'app.exe', alive: () => true });
+  assert.equal(first.status, 'acquired');
+  const second = lockModule.acquireProfileLock(dir, { pid: 200, executable: 'app.exe', alive: () => true });
+  assert.equal(second.status, 'busy');
+  assert.equal(second.owner, '100');
+  const dead = lockModule.acquireProfileLock(dir, { pid: 200, executable: 'app.exe', alive: () => false });
+  assert.equal(dead.status, 'acquired');
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'profile.lock'), 'utf8'));
+  assert.equal(onDisk.pid, 200);
+  first.lock.release();
+  assert.equal(fs.existsSync(path.join(dir, 'profile.lock')), true, 'release мёртвого экземпляра снял чужой лок');
+  dead.lock.release();
+  assert.equal(fs.existsSync(path.join(dir, 'profile.lock')), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('переиспользованный PID чужой программы со старым локом уступает дорогу (1.5)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-lock-'));
+  fs.writeFileSync(
+    path.join(dir, 'profile.lock'),
+    JSON.stringify({ pid: 100, stamp: Date.now() - 48 * 60 * 60 * 1000, app: 'C:\\другая\\программа.exe' }),
+    'utf8'
+  );
+  const result = lockModule.acquireProfileLock(dir, { executable: 'app.exe', alive: () => true });
+  assert.equal(result.status, 'acquired', 'живой чужой PID со старым локом заблокировал запуск навсегда');
+  result.lock.release();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('старый формат лока (число) трактуется по возрасту файла', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-lock-'));
+  fs.writeFileSync(path.join(dir, 'profile.lock'), '12345', 'utf8');
+  const fresh = lockModule.acquireProfileLock(dir, { executable: 'app.exe', alive: () => false });
+  assert.equal(fresh.status, 'busy', 'свежий нечитаемый лок нельзя перехватывать вслепую');
+  const oldTime = Date.now() / 1000 - 2 * 60 * 60;
+  fs.utimesSync(path.join(dir, 'profile.lock'), oldTime, oldTime);
+  const stale = lockModule.acquireProfileLock(dir, { executable: 'app.exe', alive: () => false });
+  assert.equal(stale.status, 'acquired', 'старый нечитаемый лок блокирует запуск навсегда');
+  stale.lock.release();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // --- Н15-Н16: имена и порядок импорта ---
 test('имя пакета 1.0.9 с дефисом не считается счётчиком (Н15)', () => {
   const t = Date.now();
-  assert.deepEqual(lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-my-old-pack.json`), { stamp: t, seq: 0 });
+  assert.deepEqual(lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-my-old-pack.json`), { stamp: t, seq: 0, disputed: true });
   assert.deepEqual(lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-z5-pack.json`), { stamp: t, seq: 5 });
   assert.equal(lawsModule.parseImportName('случайный-файл.json'), null);
 });
@@ -1123,4 +1309,173 @@ test('merge заметок не возвращает удалённую лока
     ['n1', 'n2', 'n3', 'n-local'],
     'локальное добавление потерялось'
   );
+});
+
+// --- 1.8: служебный реестр не показывается и не удаляется как пакет ---
+test('import-order.json не попадает в список пакетов (1.8)', () => {
+  const userDir = path.join(outdir, 'user-registry-packs');
+  fs.mkdirSync(userDir, { recursive: true });
+  const article = {
+    id: 'pack-1', country: 'KZ', code: 'ТК РК', codeShort: 'ТК РК', number: '1',
+    title: 'Норма', text: 'Проверочная норма для списка пакетов.'
+  };
+  fs.writeFileSync(path.join(userDir, 'pack.json'), JSON.stringify({ articles: [article] }), 'utf8');
+  fs.writeFileSync(path.join(userDir, 'import-order.json'), JSON.stringify({ last: 1, files: { 'pack.json': 1 } }), 'utf8');
+  const laws = makeLaws(userDir);
+  const packs = laws.packs();
+  assert.equal(packs.some((pack) => pack.file === 'import-order.json'), false, 'служебный реестр показан как пакет');
+  assert.equal(packs.some((pack) => pack.file === 'pack.json'), true, 'обычный пакет пропал из списка');
+});
+
+const mainStubEnv = (dataDir, root, handlers, dialog) => {
+  electronStub.app = {
+    isReady: () => true,
+    requestSingleInstanceLock: () => true,
+    isPackaged: false,
+    getVersion: () => '0.0.0-test',
+    getPath: () => dataDir,
+    getAppPath: () => root,
+    whenReady: () => Promise.resolve(),
+    on: () => undefined,
+    setAppUserModelId: () => undefined,
+    quit: () => undefined
+  };
+  electronStub.BrowserWindow = class {
+    constructor() {
+      this.webContents = { send: () => undefined, executeJavaScript: async () => undefined, capturePage: async () => ({ toPNG: () => Buffer.alloc(0) }) };
+    }
+    once() {}
+    on() {}
+    loadFile() { return Promise.resolve(); }
+    loadURL() { return Promise.resolve(); }
+    show() {}
+    isMaximized() { return false; }
+    unmaximize() {}
+    maximize() {}
+    minimize() {}
+    close() {}
+    setTitleBarOverlay() {}
+    setBackgroundColor() {}
+  };
+  electronStub.dialog = dialog;
+  electronStub.ipcMain = { handle: (name, fn) => handlers.set(name, fn) };
+  electronStub.shell = { openPath: async () => '', openExternal: async () => undefined };
+};
+
+test('IPC запрещает удалять import-order.json, обычный пакет удаляется (1.8)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-main-'));
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(path.join(dataDir, 'laws-user'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataDir, 'laws-user', 'import-order.json'),
+    JSON.stringify({ last: 1, files: {} }),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(dataDir, 'laws-user', 'pack.json'),
+    JSON.stringify({ articles: [{ id: 'p1', country: 'RU', code: 'К', codeShort: 'К', number: '1', title: 'Т', text: 'Текст' }] }),
+    'utf8'
+  );
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ autoUpdate: false }), 'utf8');
+  const handlers = new Map();
+  mainStubEnv(dataDir, root, handlers, { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true }) });
+  try {
+    await load('electron/main.ts', 'main-ipc');
+    const remove = handlers.get('laws:pack-remove');
+    assert.ok(remove, 'laws:pack-remove не зарегистрирован');
+    assert.equal((await remove(null, 'import-order.json')).ok, false, 'реестр удалён через IPC');
+    assert.equal(fs.existsSync(path.join(dataDir, 'laws-user', 'import-order.json')), true);
+    assert.equal((await remove(null, 'pack.json')).ok, true, 'обычный пользовательский пакет не удаляется');
+    assert.equal(fs.existsSync(path.join(dataDir, 'laws-user', 'pack.json')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- 1.9: транзакционный импорт ---
+test('сбой записи реестра отменяет импорт пакета без применения (1.9)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-main-'));
+  const dataDir = path.join(root, 'data');
+  const userDir = path.join(dataDir, 'laws-user');
+  fs.mkdirSync(userDir, { recursive: true });
+  const source = path.join(root, 'pack-source.json');
+  fs.writeFileSync(
+    source,
+    JSON.stringify({ articles: [{ id: 'tx-1', country: 'XZ', code: 'К', codeShort: 'К', number: '9', title: 'Т', text: 'Текст транзакционного импорта.' }] }),
+    'utf8'
+  );
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ autoUpdate: false }), 'utf8');
+  fs.writeFileSync(path.join(userDir, 'import-order.json'), JSON.stringify({ last: 3, files: {} }), 'utf8');
+  const handlers = new Map();
+  mainStubEnv(dataDir, root, handlers, { showOpenDialog: async () => ({ canceled: false, filePaths: [source] }), showSaveDialog: async () => ({ canceled: true }) });
+  const realRename = fs.renameSync.bind(fs);
+  try {
+    await load('electron/main.ts', 'main-import');
+    // rememberImport завершается renameSync на import-order.json: ломаем его
+    fs.renameSync = (...args) => {
+      if (String(args[1]).endsWith('import-order.json')) throw new Error('registry write failed');
+      return realRename(...args);
+    };
+    const importHandler = handlers.get('laws:import');
+    assert.ok(importHandler, 'laws:import не зарегистрирован');
+    const result = await importHandler();
+    assert.equal(result.failed, 1, 'импорт со сломанным реестром не должен считаться успешным');
+    assert.equal(result.imported, 0, 'пакет применён без записи реестра');
+    const leftovers = fs.readdirSync(userDir).filter((name) => name !== 'import-order.json');
+    assert.deepEqual(leftovers, [], 'копия пакета осталась без записи реестра');
+    const overview = await handlers.get('laws:country')('XZ');
+    assert.equal(overview.articles.length, 0, 'пакет попал в базу без реестра');
+  } finally {
+    fs.renameSync = realRename;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- 1.10: формат 1.0.11 ---
+test('имена 1.0.11 (hash-время-счётчик-имя) распознаются по счётчику (1.10)', () => {
+  const t = Date.now();
+  assert.deepEqual(lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-5-law.json`, true), { stamp: t, seq: 5 });
+  const parsed = lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-5-law.json`);
+  assert.equal(parsed.stamp, t);
+  assert.equal(parsed.seq, 0);
+  assert.equal(parsed.disputed, true, 'спорное имя должно быть помечено');
+});
+
+test('порядок пакетов 1.0.11 с равным временем решает счётчик (1.10)', () => {
+  const userDir = path.join(outdir, 'user-1011');
+  fs.mkdirSync(userDir, { recursive: true });
+  const article = (title) => ({
+    id: 'same-1011', country: 'KZ', code: 'ТК РК', codeShort: 'ТК РК', number: '1', title,
+    text: 'Проверочная норма для формата 1.0.11.'
+  });
+  const t = Date.now().toString(36);
+  fs.writeFileSync(path.join(userDir, `aaaaaaaaaa-${t}-1-old.json`), JSON.stringify({ articles: [article('Старая редакция')] }), 'utf8');
+  fs.writeFileSync(path.join(userDir, `aaaaaaaaaa-${t}-2-new.json`), JSON.stringify({ articles: [article('Новая редакция')] }), 'utf8');
+  const laws = makeLawsWithLegacySeq(userDir);
+  const found = laws.byCountry('KZ').find((item) => item.id === 'same-1011');
+  assert.equal(found?.title, 'Новая редакция', 'счётчик 1.0.11 не применился к порядку');
+});
+
+test('спорные имена пакетов попадают в уведомления (1.10)', () => {
+  const userDir = path.join(outdir, 'user-disputed');
+  fs.mkdirSync(userDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(userDir, `aaaaaaaaaa-${Date.now().toString(36)}-my-pack.json`),
+    JSON.stringify({ articles: [{ id: 'd-1', country: 'KZ', code: 'ТК РК', codeShort: 'ТК РК', number: '1', title: 'Норма', text: 'Текст.' }] }),
+    'utf8'
+  );
+  const issues = [];
+  const laws = lawsModule.createLaws(bundled, userDir, { onIssue: (issue) => issues.push(issue) });
+  assert.ok(laws.counts().articles > 0);
+  assert.ok(issues.some((issue) => issue.note === 'ambiguousImport' && issue.file.includes('my-pack')), 'спорное имя не показано');
+});
+
+// --- 1.11: сборка не перезаписывает иконку ---
+test('исходник логотипа в репозитории и dist не перегенерирует иконку (1.11)', () => {
+  assert.equal(fs.existsSync(path.join(root, 'resources', 'icon.svg')), true, 'SVG логотипа не в репозитории');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.doesNotMatch(pkg.scripts.dist, /make-icon/, 'dist снова перегенерирует старую иконку');
+  assert.equal(fs.existsSync(path.join(root, 'scripts', 'make-icon.mjs')), false, 'старый генератор остался в репозитории');
+  const ico = fs.readFileSync(path.join(root, 'build', 'icon.ico'));
+  assert.ok(ico.readUInt16LE(4) > 1, 'icon.ico однослойный');
 });
