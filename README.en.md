@@ -56,6 +56,17 @@ An honest list of what the app deliberately does **not** do:
 
 The full roadmap lives in `docs/TODO.md`.
 
+## What's new in 1.0.14
+
+Reliability release from the third audit: case data survives crashes and updates, the API key no longer leaks as plaintext, and everyday operations are faster.
+
+- **Data survives updates.** Before applying a new release, the app copies the profile — settings, cases database, notes, journal, parked files — into `userData/.backup`, keeps the last three and prunes older ones. The NSIS installer is verified not to touch the profile.
+- **Crash cleanup no longer acts blindly.** With the database missing, parked files are not deleted; an ambiguous tmp state (files without journals) stops the cleanup; a content conflict keeps both versions.
+- **API key.** When encryption is unavailable, saving another setting no longer writes the new key as plaintext: the previous value stays on disk.
+- **Law import.** Leftovers of 1.0.9 packages migrate correctly; the import-order registry (`import-order.json`) is excluded from packages and protected from deletion.
+- **Icon.** The build no longer overwrites the multi-resolution `icon.ico` — the layered-icon check is built into the build script.
+- **Speed.** Database save 487 → 321 ms, country search 98 → 0.6 ms, a single database read per operation, caches for derived lists and package metadata, AI streaming batched per animation frame — text arrives in order and flushes instantly on completion.
+
 ## What's new in 1.0.13
 
 New logo: the unified v2 mark now appears in the window icon, installer and uninstaller (Explorer), and desktop/Start-menu shortcuts. No functional changes.
