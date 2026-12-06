@@ -264,10 +264,12 @@ export function createStore(dir: string, onIssue?: IssueListener) {
         next.keyPersisted = 'encrypted';
         next.plaintextOnDisk = false;
       } else if (keyPersisted === 'plaintext') {
-        // старый открытый ключ оставляем на диске: затирание при недоступном
-        // шифровании теряло ключ навсегда, миграция догонит его в secureKey
-        stored.apiKey = next.apiKey;
+        // недоступное шифрование: на диске остаётся прежний сохранённый ключ.
+        // Новое значение нельзя записать открытым текстом даже при сохранении
+        // другой настройки — до успешного шифрования держим старое (1.6)
+        stored.apiKey = savedPlainKey;
         next.plaintextOnDisk = true;
+        next.keyUnsaved = next.apiKey !== savedPlainKey;
       } else if (next.apiKey) {
         // ключ есть только в памяти: без шифрования он остаётся сессионным
         sessionOnly();
