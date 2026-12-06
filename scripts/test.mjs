@@ -1479,3 +1479,51 @@ test('исходник логотипа в репозитории и dist не �
   const ico = fs.readFileSync(path.join(root, 'build', 'icon.ico'));
   assert.ok(ico.readUInt16LE(4) > 1, 'icon.ico однослойный');
 });
+
+// --- резервная копия профиля перед применением обновления (D03-12) ---
+const backupModule = await load('electron/backup.ts', 'backup');
+
+test('backupProfile копирует настройки и базу дел, данные живут в .backup (D03-12)', () => {
+  const profile = path.join(outdir, 'prof-backup-1');
+  fs.mkdirSync(path.join(profile, 'cases', 'a1b2c3d4'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ theme: 'midnight' }), 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases.json'), JSON.stringify([]), 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases', 'a1b2c3d4', 'doc.txt'), 'вложение', 'utf8');
+  fs.mkdirSync(path.join(profile, 'laws-user'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'laws-user', 'import-order.json'), JSON.stringify({ last: 2, files: {} }), 'utf8');
+  const result = backupModule.backupProfile(profile);
+  assert.equal(result.ok, true, 'копирование не отработало');
+  assert.equal(fs.existsSync(path.join(result.backup, 'settings.json')), true, 'настройки не скопированы');
+  assert.equal(fs.existsSync(path.join(result.backup, 'cases.json')), true, 'база дел не скопирована');
+  assert.equal(fs.existsSync(path.join(result.backup, 'cases', 'a1b2c3d4', 'doc.txt')), true, 'вложение не скопировано');
+  const manifest = JSON.parse(fs.readFileSync(path.join(result.backup, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.casesSkipped, false, 'копия помечена как урезанная без причины');
+});
+
+test('backupProfile держит 3 копии и чистит старые (D03-12)', () => {
+  const profile = path.join(outdir, 'prof-backup-2');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  for (let i = 0; i < 5; i++) {
+    backupModule.backupProfile(profile, 3, undefined, `00000${i}T00-00-0${i}`);
+  }
+  const dir = path.join(profile, '.backup');
+  const kept = fs.readdirSync(dir).filter((name) => name.startsWith('b-')).sort((a, b) => b.localeCompare(a));
+  assert.equal(kept.length, 3, `копий ${kept.length} вместо 3`);
+  assert.equal(kept[0], 'b-000004T00-00-04', 'последняя копия должна остаться');
+  assert.equal(kept[2], 'b-000002T00-00-02', 'ранняя копия не вычищена');
+});
+
+
+test('backupProfile не копирует огромные вложения молча — помечает в manifest (D03-12)', () => {
+  const profile = path.join(outdir, 'prof-backup-3');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  fs.mkdirSync(path.join(profile, 'cases'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'cases', 'x.txt'), 'x', 'utf8');
+  const result = backupModule.backupProfile(profile, 3, 0);
+  assert.equal(result.casesSkipped, true, 'огромные вложения не помечены как пропущенные');
+  const manifest = JSON.parse(fs.readFileSync(path.join(result.backup, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.casesSkipped, true, 'manifest молчит про пропущенные вложения');
+  assert.equal(fs.existsSync(path.join(result.backup, 'settings.json')), true, 'настройки не скопированы');
+});

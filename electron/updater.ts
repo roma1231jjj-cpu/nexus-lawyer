@@ -3,6 +3,7 @@ import { autoUpdater } from 'electron-updater';
 import { tr, type Lang } from './i18n';
 import fs from 'node:fs';
 import path from 'node:path';
+import { backupProfile } from './backup';
 
 export type UpdateStatus = {
   stage: 'idle' | 'checking' | 'available' | 'none' | 'downloading' | 'ready' | 'error' | 'dev';
@@ -132,6 +133,14 @@ export function createUpdater(send: (status: UpdateStatus) => void, feedUrl: () 
       }
       if (status.stage !== 'ready') {
         return { ok: false, portable: false, message: localize('idle.notReady') };
+      }
+      try {
+        const backup = backupProfile(app.getPath('userData'));
+        if (!backup.ok) console.error('profile backup failed:', backup.reason ?? '');
+        else if (backup.casesSkipped) console.warn(
+          'profile backup: вложения больше лимита не скопированы:', backup.backup ?? '');
+      } catch (error) {
+        console.error('profile backup failed:', error instanceof Error ? error.message : String(error));
       }
       setImmediate(() => autoUpdater.quitAndInstall(false, true));
       return { ok: true, portable: false };
