@@ -1916,3 +1916,11 @@ test('npm run icon использует Electron, а node-путь падает 
   assert.notEqual(outcome.code, 0, 'под голым Node скрипт должен падать честно');
   assert.match(outcome.output, /npm run icon/, 'сообщение не объясняет правильный запуск');
 });
+
+// --- В9: версии package.json и lockfile не расходятся ---
+test('lockfile синхронен с версией проекта (В9)', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  assert.equal(lock.version, pkg.version, 'корневая версия lockfile отстала');
+  assert.equal(lock.packages[''].version, pkg.version, 'версия пакета в lockfile отстала');
+});
