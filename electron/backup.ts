@@ -141,6 +141,46 @@ const prune = (root: string, keep: number): void => {
   }
 };
 
+export type StartupBackup = { ran: boolean; result?: BackupResult; reason?: string };
+
+// Б4: copyProfile() вызывается только кнопкой установки — миграции же стартуют
+// при первом запуске новой версии. Фиксируем старый профиль до первых миграций:
+// один раз на версию (маркер), не на свежем профиле, с проверкой места на диске
+export const backupOnVersionChange = (
+  profile: string,
+  version: string,
+  opts?: { keep?: number; maxCaseBytes?: number }
+): StartupBackup => {
+  if (!profile || !fs.existsSync(profile)) return { ran: false, reason: 'no profile' };
+  if (!fs.existsSync(path.join(profile, 'settings.json'))) return { ran: false, reason: 'fresh profile' };
+  const markerFile = path.join(profile, '.backup', 'last-version.json');
+  let last = '';
+  try {
+    last = JSON.parse(fs.readFileSync(markerFile, 'utf8')).version ?? '';
+  } catch {
+    last = '';
+  }
+  if (last === version) return { ran: false, reason: 'already backed up for this version' };
+  try {
+    const stats = fs.statfsSync(profile);
+    const free = stats.bavail * stats.bsize;
+    const need = dirBytes(profile) + 64 * 1024 * 1024;
+    if (free < need) return { ran: false, reason: `not enough disk space: ${free} < ${need}` };
+  } catch {
+    /* statfs недоступен — копируем без предварительной оценки */
+  }
+  const result = backupProfile(profile, opts?.keep, opts?.maxCaseBytes);
+  if (result.ok) {
+    try {
+      fs.mkdirSync(path.join(profile, '.backup'), { recursive: true });
+      fs.writeFileSync(markerFile, JSON.stringify({ version, stamp: new Date().toISOString() }), 'utf8');
+    } catch {
+      /* маркер не критичен: без него следующая версия просто повторит копию */
+    }
+  }
+  return { ran: true, result };
+};
+
 export function backupProfile(
   profile: string,
   keep: number = KEEP,

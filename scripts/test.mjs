@@ -1649,3 +1649,36 @@ test('backupConfirmDecision: успешная копия не спрашивае
   const failed = backupModule.backupConfirmDecision({ ok: false, reason: 'x' });
   assert.equal(failed.level, 'failed');
 });
+
+// --- Б4: копия на смене версии, до миграций, без лишних повторов и с местом на диске ---
+test('backupOnVersionChange: свежий профиль пропускается, смена версии копирует ровно один раз (Б4)', () => {
+  const profile = path.join(outdir, 'prof-startup-b4');
+  assert.equal(backupModule.backupOnVersionChange(profile, '1.0.15').ran, false, 'нет профиля');
+  fs.mkdirSync(profile, { recursive: true });
+  assert.equal(backupModule.backupOnVersionChange(profile, '1.0.15').ran, false, 'нет settings.json');
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases.json'), '[]', 'utf8');
+  const first = backupModule.backupOnVersionChange(profile, '1.0.15');
+  assert.equal(first.ran, true, 'первый запуск новой версии не сделал копию');
+  assert.equal(first.result?.ok, true, 'копия не создалась');
+  assert.equal(backupModule.backupOnVersionChange(profile, '1.0.15').ran, false, 'копия повторяется на той же версии');
+  assert.equal(backupModule.backupOnVersionChange(profile, '1.0.16').ran, true, 'копия не сделана при смене версии');
+  const marker = JSON.parse(fs.readFileSync(path.join(profile, '.backup', 'last-version.json'), 'utf8'));
+  assert.equal(marker.version, '1.0.16', 'маркер не перезаписан новой версией');
+});
+
+test('backupOnVersionChange: мало места на диске — копия не предпринимается с объяснением (Б4)', () => {
+  const profile = path.join(outdir, 'prof-startup-b4-space');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases.json'), '[]', 'utf8');
+  const realStatfs = fs.statfsSync.bind(fs);
+  fs.statfsSync = () => ({ bavail: 1, bsize: 512 });
+  try {
+    const result = backupModule.backupOnVersionChange(profile, '1.0.15');
+    assert.equal(result.ran, false, 'копия сработала при нехватке места');
+    assert.match(result.reason ?? '', /disk space/);
+  } finally {
+    fs.statfsSync = realStatfs;
+  }
+});

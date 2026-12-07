@@ -8,6 +8,7 @@ import { buildSources, buildSystemPrompt, listModels, offlineAnswer, streamChat,
 import { getTemplates } from './docs';
 import { createCases } from './cases';
 import { acquireProfileLock, type LockResult } from './profile-lock';
+import { backupOnVersionChange } from './backup';
 import { createUpdater, REPO, type UpdateStatus } from './updater';
 import { resolveLang, tr } from './i18n';
 
@@ -80,6 +81,15 @@ if (!app.requestSingleInstanceLock()) {
     app.quit();
   }
   if (profileLock) {
+    // Б4: копия до первых миграций — createCases() ниже двигает дела и журнал,
+    // а следующая копия создалась бы только кнопкой новой установки
+    const startupBackup = backupOnVersionChange(app.getPath('userData'), app.getVersion());
+    if (startupBackup.ran && startupBackup.result && !startupBackup.result.ok) {
+      reportIssue({
+        file: startupBackup.result.backup ?? path.join(app.getPath('userData'), '.backup'),
+        note: tr(resolveLang('ru'), 'app.startupBackupFailed', { reason: startupBackup.result.reason ?? '' })
+      });
+    }
     store = createStore(app.getPath('userData'), reportIssue);
     // trNow объявлен на уровне модуля: sweep выполняется прямо при
     // создании cases и может отдать issue до готовности остальных обработчиков

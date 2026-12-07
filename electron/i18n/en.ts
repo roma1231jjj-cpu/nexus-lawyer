@@ -38,6 +38,7 @@ export const en: Record<MainKey, string> = {
  'app.legacyLeftover': 'Old deletion leftover, check it manually: {file}',
  'app.caseConflict': 'Two different versions of the same file were found — both are kept: {file} and {copy}',
  'app.journalMissing': 'The operation journal is missing, deferred objects are untouched: {file}',
+ 'app.startupBackupFailed': 'Profile backup was not created during the version update: {reason}. Copy the data folder manually before opening cases.',
  'app.importOrderAmbiguous': 'Ambiguous legacy pack name, the order may be inaccurate: {file}',
  'app.importOrderBroken': 'The import order registry is damaged, a copy is saved: {file}',
  'app.importOrderFailed': 'failed to write the import order registry, the pack was not applied',
