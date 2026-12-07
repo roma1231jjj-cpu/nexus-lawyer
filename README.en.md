@@ -56,6 +56,16 @@ An honest list of what the app deliberately does **not** do:
 
 The full roadmap lives in `docs/TODO.md`.
 
+## What's new in 1.0.15
+
+Final wave of the fourth audit: one confirmation instead of three, a backup that neither crashes nor keeps silent, quarantine instead of blind deletion.
+
+- **API key deletion — a single dialog** from any scenario: button click, empty-field blur, Tab+Enter all lead to one confirmation; cancelling restores the value. Covered by jsdom UI tests of real mouse/keyboard event order (5 scenarios).
+- **Backup rewritten.** Containers of unfinished operations are copied as trees (previously it crashed on `tmp/<id>/data`); the copy is complete: `chat.json`, the whole `laws-user` folder (packages and import-order registry), the journal, tmp containers in place. A 256 MiB per-case limit applies, copied files are verified by size.
+- **Errors and skips are reported:** the manifest records `skipped`, and a partial or broken copy asks for confirmation before the update is applied.
+- **Migration is safe:** the live 1.0.9 attachment (`.deleting-*` mask) is never renamed; ambiguous segments are marked `disputed`; unknown tmp objects go to `tmp/quarantine` instead of being deleted; the stale-lock interception race is closed with an atomic claim; `import-order.json` damage is reported immediately at startup.
+- **Tests:** full run 96/96, lockfile in sync with the version (sync test included).
+
 ## What's new in 1.0.14
 
 Reliability release from the third audit: case data survives crashes and updates, the API key no longer leaks as plaintext, and everyday operations are faster.
