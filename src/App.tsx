@@ -196,6 +196,9 @@ export default function App() {
       offIssues();
       offChunk();
       offUpdate();
+      // размонтирование/смена языка: отложенный кадр не должен сработать
+      // после снятия подписки и выбросить буфер в никуда (В8)
+      flushChunksRef.current();
     };
   }, [t]);
 
@@ -295,6 +298,9 @@ export default function App() {
         }));
       } catch (error) {
         if (generationRef.current !== generation) return;
+        // перед завершением по ошибке тоже применяем оставшиеся в буфере фрагменты:
+        // иначе последний чанк терялся, а requestRef уже обнулился (В8)
+        flushChunksRef.current();
         const detail = error instanceof Error ? error.message : String(error);
         finish((msg) => ({ ...msg, mode: 'offline', error: detail, pending: false }));
       } finally {
