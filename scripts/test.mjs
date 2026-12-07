@@ -1924,3 +1924,5 @@ test('lockfile синхронен с версией проекта (В9)', () =>
   assert.equal(lock.version, pkg.version, 'корневая версия lockfile отстала');
   assert.equal(lock.packages[''].version, pkg.version, 'версия пакета в lockfile отстала');
 });
+
+await import('./test-ui.mjs');

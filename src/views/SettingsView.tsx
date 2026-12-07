@@ -90,9 +90,27 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
   savedKeyRef.current = settings.apiKey;
   const keyDeletable = Boolean(keyState && (keyState.inMemory || keyState.persisted !== 'none'));
 
-  const deleteKey = () => {
-    if (!window.confirm(t('settings.keyDeleteConfirm'))) return;
+  // единый контроллер удаления ключа: blur пустого поля и кнопка ведут к одному
+  // подтверждению, а не к двум независимым диалогам (В10)
+  const deleteDialogOpenRef = useRef(false);
+  // mousedown на кнопке случается до blur поля: будь relatedTarget утерян
+  // браузером, click всё равно завершит удаление, и blur не должен открывать
+  // второй диалог (В10)
+  const deleteArmedRef = useRef(false);
+  const requestKeyDelete = () => {
+    if (deleteDialogOpenRef.current) return;
+    deleteDialogOpenRef.current = true;
+    const accepted = window.confirm(t('settings.keyDeleteConfirm'));
+    deleteDialogOpenRef.current = false;
+    if (!accepted) {
+      setDraft((prev) => ({ ...prev, apiKey: savedKeyRef.current }));
+      return;
+    }
     void persist({ apiKey: '' });
+  };
+  const deleteKey = () => {
+    deleteArmedRef.current = false;
+    requestKeyDelete();
   };
 
   return (
@@ -155,16 +173,25 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
               value={draft.apiKey}
               placeholder={t('settings.apiKeyPlaceholder')}
               onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
-              onBlur={() => {
+              onFocus={() => {
+                // мышь сошла с кнопки без клика (drag away): броня снимается,
+                // следующий уход из пустого поля снова спрашивает подтверждение
+                deleteArmedRef.current = false;
+              }}
+              onBlur={(event) => {
                 // сохраняем только реально изменённое значение: простой вход
                 // в пустое поле непрочитанного ключа и выход из него ничего
                 // не стирает (Н10). Очищенное поле — это запрос удаления:
-                // записываем на диск только после подтверждения (1.7)
+                // записываем на диск только после подтверждения (1.7).
+                // Клик по кнопке удаления вызывает blur раньше onClick:
+                // подтверждение делегируем кнопке, диалог один (В10)
                 const value = draft.apiKey.trim();
                 if (value === savedKeyRef.current) return;
                 if (!value) {
-                  if (window.confirm(t('settings.keyDeleteConfirm'))) void persist({ apiKey: '' });
-                  else setDraft((prev) => ({ ...prev, apiKey: savedKeyRef.current }));
+                  if (event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-key-delete]')) return;
+                  if (deleteArmedRef.current) return;
+                  deleteArmedRef.current = false;
+                  requestKeyDelete();
                   return;
                 }
                 void persist({ apiKey: value });
@@ -172,7 +199,16 @@ export default function SettingsView({ settings, countries, onSave, onCountry, o
             />
             {keyDeletable && (
               <div className="row" style={{ marginTop: 8 }}>
-                <button className="btn ghost sm" onClick={deleteKey}>{t('settings.keyDelete')}</button>
+                <button
+                  className="btn ghost sm"
+                  data-key-delete
+                  onMouseDown={() => {
+                    deleteArmedRef.current = true;
+                  }}
+                  onClick={deleteKey}
+                >
+                  {t('settings.keyDelete')}
+                </button>
               </div>
             )}
             <div className="hint-line">{remoteWithKey ? t('settings.keyRemoteWarning') : t('settings.keyLocalHint')}</div>
