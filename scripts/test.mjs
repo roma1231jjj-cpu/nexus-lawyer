@@ -1902,3 +1902,17 @@ test('битый import-order.json сообщает о повреждении с
   laws.reload();
   assert.ok(issues.some((issue) => issue.note === 'importOrderBroken'), 'после reload уведомление исчезло');
 });
+
+// --- В7: генерация иконки запускается Electron-процессом ---
+test('npm run icon использует Electron, а node-путь падает честно (В7)', async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.match(pkg.scripts.icon, /^electron\b/, 'команда иконки запускается не Electron-процессом');
+  const { execFile } = await import('node:child_process');
+  const outcome = await new Promise((resolve) => {
+    execFile(process.execPath, [path.join(root, 'scripts', 'icon-render.mjs')], { cwd: root }, (error, stdout, stderr) => {
+      resolve({ code: error?.code ?? 0, output: `${stdout}${stderr}` });
+    });
+  });
+  assert.notEqual(outcome.code, 0, 'под голым Node скрипт должен падать честно');
+  assert.match(outcome.output, /npm run icon/, 'сообщение не объясняет правильный запуск');
+});
