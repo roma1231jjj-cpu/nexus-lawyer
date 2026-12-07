@@ -39,6 +39,8 @@ export const en: Record<MainKey, string> = {
  'app.legacyAmbiguous': 'The file looks like an old deletion leftover but is also a live attachment — untouched, resolve manually: {file}',
  'app.caseConflict': 'Two different versions of the same file were found — both are kept: {file} and {copy}',
  'app.journalMissing': 'The operation journal is missing, deferred objects are untouched: {file}',
+ 'app.unknownQuarantined': 'An unknown object in tmp was moved to the quarantine at tmp/quarantine, contents untouched: {file}',
+ 'app.unknownUntouched': 'An unknown object in tmp could not be moved to the quarantine, it stays in place: {file}',
  'app.startupBackupFailed': 'Profile backup was not created during the version update: {reason}. Copy the data folder manually before opening cases.',
  'app.importOrderAmbiguous': 'Ambiguous legacy pack name, the order may be inaccurate: {file}',
  'app.importOrderBroken': 'The import order registry is damaged, a copy is saved: {file}',

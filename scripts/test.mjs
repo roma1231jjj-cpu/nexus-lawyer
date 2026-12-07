@@ -1796,3 +1796,22 @@ test('симлинки не следуют за целью при сравнен
   // tmp-копия отличается от симлинка по типу, поэтому конфликт: версии сохранены
   assert.ok(issues.some((issue) => issue.note === 'conflict'), 'симлинк не отличён от обычного файла');
 });
+
+// --- В3: пустой журнал не оправдывает удаление неизвестного контейнера ---
+test('неизвестный контейнер при пустом журнале уходит в карантин, а не в удаление (В3)', () => {
+  const dataDir = path.join(outdir, `v3-${Date.now()}`);
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'keep'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'keep', 'data'), 'важные данные', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'journal.json'), '[]', 'utf8');
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => issues.push(issue));
+  assert.equal(
+    fs.readFileSync(path.join(dataDir, 'tmp', 'quarantine', 'keep', 'data'), 'utf8'),
+    'важные данные',
+    'неизвестный контейнер удалён по факту существования пустого журнала'
+  );
+  assert.ok(issues.some((issue) => issue.note === 'unknownQuarantined'), 'карантин не сообщён');
+  const leftovers = fs.readdirSync(path.join(dataDir, 'tmp')).filter((name) => name === 'keep');
+  assert.deepEqual(leftovers, [], 'контейнер остался и в tmp, и в карантине');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});

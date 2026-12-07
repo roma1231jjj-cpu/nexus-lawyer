@@ -125,6 +125,10 @@ if (!app.requestSingleInstanceLock()) {
         });
       } else if (issue.note === 'journalMissing') {
         reportIssue({ file: issue.file, note: trNow('app.journalMissing', { file: issue.file }) });
+      } else if (issue.note === 'unknownQuarantined') {
+        reportIssue({ file: issue.file, note: trNow('app.unknownQuarantined', { file: path.basename(issue.file) }) });
+      } else if (issue.note === 'unknownUntouched') {
+        reportIssue({ file: issue.file, note: trNow('app.unknownUntouched', { file: path.basename(issue.file) }) });
       }
     });
     updater = createUpdater(

@@ -473,7 +473,7 @@ export function createCases(
       onIssue?.({ file: journalFile(), note: 'journalUncertain' });
       return;
     }
-    const known = new Set([...journal.map((tx) => tx.name), 'journal.json', 'journal.bak.json', 'journal.json.tmp']);
+    const known = new Set([...journal.map((tx) => tx.name), 'journal.json', 'journal.bak.json', 'journal.json.tmp', 'quarantine']);
     const unknown = orphans.filter((name) => !known.has(name));
     if (!unknown.length) return;
     if (!fs.existsSync(journalFile()) && !fs.existsSync(journalBackup())) {
@@ -482,11 +482,22 @@ export function createCases(
       onIssue?.({ file: journalFile(), note: 'journalMissing' });
       return;
     }
+    // В3: пустой журнал — не доказательство, что неизвестные контейнеры лишние:
+    // это могут быть остатки частичной или внешней миграции, неполного
+    // восстановления. Карантин вместо удаления, решение за пользователем
+    const quarantineDir = path.join(tmp(), 'quarantine');
+    let quarantined = 0;
     for (const name of unknown) {
       try {
-        fs.rmSync(path.join(tmp(), name), { recursive: true, force: true });
+        fs.mkdirSync(quarantineDir, { recursive: true });
+        const destination = path.join(quarantineDir, name);
+        if (fs.existsSync(destination)) continue;
+        fs.renameSync(path.join(tmp(), name), destination);
+        onIssue?.({ file: destination, note: 'unknownQuarantined' });
+        quarantined += 1;
       } catch {
-        /* попробуем при следующем старте */
+        // переместить не удалось: сам объект остаётся нетронутым на месте (В3)
+        onIssue?.({ file: path.join(tmp(), name), note: 'unknownUntouched' });
       }
     }
   };
