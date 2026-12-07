@@ -36,6 +36,7 @@ export const en: Record<MainKey, string> = {
  'app.journalUncertain': 'The operation journal is damaged: crash cleanup is paused, objects are kept ({file})',
  'app.rollbackPending': 'The file could not be rolled back after a write failure, a copy awaits recovery: {file}',
  'app.legacyLeftover': 'Old deletion leftover, check it manually: {file}',
+ 'app.legacyAmbiguous': 'The file looks like an old deletion leftover but is also a live attachment — untouched, resolve manually: {file}',
  'app.caseConflict': 'Two different versions of the same file were found — both are kept: {file} and {copy}',
  'app.journalMissing': 'The operation journal is missing, deferred objects are untouched: {file}',
  'app.startupBackupFailed': 'Profile backup was not created during the version update: {reason}. Copy the data folder manually before opening cases.',

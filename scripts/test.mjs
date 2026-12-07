@@ -1714,3 +1714,33 @@ test('default-штамп содержит миллисекунды и уника
   assert.equal(a.ok && b.ok, true);
   assert.notEqual(a.backup, b.backup, 'две копии в один каталог');
 });
+
+// --- В1: кандидат миграции не должен быть живым вложением ---
+test('live-вложение с суффиксом .deleting не переименовывается в отсутствующий оригинал (В1)', () => {
+  const dataDir = path.join(outdir, `v1-${Date.now()}`);
+  fs.mkdirSync(path.join(dataDir, 'cases', 'case-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt.deleting-final'), 'реальное вложение', 'utf8');
+  const rows = [{
+    id: 'case-1', title: 'T', client: 'C', status: 'open', country: 'RU', summary: '', notes: [],
+    files: [
+      { name: 'doc.txt', path: 'cases/case-1/doc.txt', size: 3, addedAt: new Date().toISOString() },
+      { name: 'doc.txt.deleting-final', path: 'cases/case-1/doc.txt.deleting-final', size: 16, addedAt: new Date().toISOString() }
+    ],
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), version: 1
+  }];
+  fs.writeFileSync(path.join(dataDir, 'cases.json'), JSON.stringify(rows), 'utf8');
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => rows, write: () => {} }, (issue) => issues.push(issue));
+  assert.equal(
+    fs.existsSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt.deleting-final')),
+    true,
+    'живое вложение переименовано миграцией'
+  );
+  assert.equal(
+    fs.existsSync(path.join(dataDir, 'cases', 'case-1', 'doc.txt')),
+    false,
+    'маска создала файл по второму пути без основания'
+  );
+  assert.ok(issues.some((issue) => issue.note === 'legacyAmbiguous'), 'неоднозначность не сообщена');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});

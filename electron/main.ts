@@ -116,6 +116,8 @@ if (!app.requestSingleInstanceLock()) {
         reportIssue({ file: issue.file, note: trNow('app.rollbackPending', { file: path.basename(issue.file) }) });
       } else if (issue.note === 'legacyLeftover') {
         reportIssue({ file: issue.file, note: trNow('app.legacyLeftover', { file: path.basename(issue.file) }) });
+      } else if (issue.note === 'legacyAmbiguous') {
+        reportIssue({ file: issue.file, note: trNow('app.legacyAmbiguous', { file: path.basename(issue.file) }) });
       } else if (issue.note === 'conflict') {
         reportIssue({
           file: issue.file,

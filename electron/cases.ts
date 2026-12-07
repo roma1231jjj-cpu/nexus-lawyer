@@ -370,6 +370,13 @@ export function createCases(
         const fileBase = suffixOf(entry);
         if (!fileBase) continue;
         const original = path.join(caseDir, fileBase);
+        // В1: кандидат сам может быть действующим вложением (legacy-формат и
+        // новый формат называли файлы по-разному, маска не различает их).
+        // Переименование живого вложения по маске молча рвёт вторую запись базы
+        if (referenced(original) && !fs.existsSync(original) && referenced(parkedPath)) {
+          onIssue?.({ file: parkedPath, note: 'legacyAmbiguous' });
+          continue;
+        }
         if (referenced(original) && !fs.existsSync(original)) {
           try {
             fs.renameSync(parkedPath, original);
