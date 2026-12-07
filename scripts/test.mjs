@@ -1815,3 +1815,62 @@ test('неизвестный контейнер при пустом журнал
   assert.deepEqual(leftovers, [], 'контейнер остался и в tmp, и в карантине');
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
+
+// --- В4: перехват мёртвого лока без гонки удаления ---
+test('чужая свежая претензия останавливает перехват, лок и претензия целы (В4)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-lock-'));
+  fs.writeFileSync(
+    path.join(dir, 'profile.lock'),
+    JSON.stringify({ pid: 100, stamp: Date.now(), app: 'app.exe' }),
+    'utf8'
+  );
+  fs.writeFileSync(path.join(dir, 'profile.lock.stale'), JSON.stringify({ pid: 300, stamp: Date.now() }), 'utf8');
+  const result = lockModule.acquireProfileLock(dir, { pid: 200, executable: 'app.exe', alive: () => false });
+  assert.equal(result.status, 'busy', 'чужая действующая претензия проигнорирована');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'profile.lock'), 'utf8')).pid, 100, 'лок разрушен без права на перехват');
+  assert.equal(fs.existsSync(path.join(dir, 'profile.lock.stale')), true, 'чужая претензия затёрта');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('зависшая претензия старше 15 секунд не блокирует перехват (В4)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-lock-'));
+  fs.writeFileSync(
+    path.join(dir, 'profile.lock'),
+    JSON.stringify({ pid: 100, stamp: Date.now(), app: 'app.exe' }),
+    'utf8'
+  );
+  fs.writeFileSync(path.join(dir, 'profile.lock.stale'), JSON.stringify({ pid: 300, stamp: Date.now() }), 'utf8');
+  const oldTime = Date.now() / 1000 - 20;
+  fs.utimesSync(path.join(dir, 'profile.lock.stale'), oldTime, oldTime);
+  const result = lockModule.acquireProfileLock(dir, { pid: 200, executable: 'app.exe', alive: () => false });
+  assert.equal(result.status, 'acquired', 'зависшая претензия заблокировала запуск навсегда');
+  assert.equal(fs.existsSync(path.join(dir, 'profile.lock.stale')), false, 'претензия не снята после перехвата');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('процесс, прочитавший мёртвый лок до чужого перехвата, не удаляет новый живой лок (В4)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-lock-'));
+  const deadStamp = Date.now();
+  fs.writeFileSync(
+    path.join(dir, 'profile.lock'),
+    JSON.stringify({ pid: 100, stamp: deadStamp, app: 'app.exe' }),
+    'utf8'
+  );
+  const result = lockModule.acquireProfileLock(dir, {
+    pid: 200,
+    executable: 'app.exe',
+    alive: (pid) => pid !== 100,
+    afterOwnerRead: () => {
+      // «процесс B» успел перехватить мёртвый лок и уже живёт в нём
+      fs.writeFileSync(
+        path.join(dir, 'profile.lock'),
+        JSON.stringify({ pid: 300, stamp: Date.now(), app: 'app.exe' }),
+        'utf8'
+      );
+    }
+  });
+  assert.equal(result.status, 'busy', 'протокол перехвата снял живой лок другого процесса');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'profile.lock'), 'utf8')).pid, 300, 'живой лок другого процесса разрушен');
+  assert.equal(fs.existsSync(path.join(dir, 'profile.lock.stale')), false, 'претензия не снята');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
