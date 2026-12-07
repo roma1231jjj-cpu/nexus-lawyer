@@ -159,7 +159,23 @@ export function backupProfile(
     }
   })();
   for (const name of pendingNames) {
-    const size = copyFile(path.join(tmpDir, name), path.join(target, 'pending', name));
+    const from = path.join(tmpDir, name);
+    // контейнер отложенной операции — каталог с data внутри (park() в cases.ts):
+    // копировать его как файл нельзя, иначе бэкап падает и обновление идёт без копии
+    const isDir = (() => {
+      try {
+        return fs.statSync(from).isDirectory();
+      } catch {
+        return false;
+      }
+    })();
+    if (isDir) {
+      const copied = copyTree(from, path.join(target, 'pending', name));
+      files[`pending/${name}/`] = copied;
+      bytes += copied;
+      continue;
+    }
+    const size = copyFile(from, path.join(target, 'pending', name));
     if (size !== null) {
       files[`pending/${name}`] = size;
       bytes += size;

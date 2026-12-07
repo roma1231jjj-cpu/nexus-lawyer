@@ -1527,3 +1527,23 @@ test('backupProfile не копирует огромные вложения мо
   assert.equal(manifest.casesSkipped, true, 'manifest молчит про пропущенные вложения');
   assert.equal(fs.existsSync(path.join(result.backup, 'settings.json')), true, 'настройки не скопированы');
 });
+
+// --- Б1: контейнер отложенной операции — каталог tmp/<id>/data, а не файл ---
+test('бэкап копирует контейнеры отложенных операций из tmp как деревья (Б1)', () => {
+  const profile = path.join(outdir, 'prof-backup-b1');
+  fs.mkdirSync(path.join(profile, 'tmp', 'park-1', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'tmp', 'park-1', 'data', 'doc.txt'), 'doc', 'utf8');
+  fs.writeFileSync(
+    path.join(profile, 'tmp', 'journal.json'),
+    JSON.stringify([{ name: 'park-1', original: 'cases/case-1/doc.txt', kind: 'file', caseId: 'case-1' }]),
+    'utf8'
+  );
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  const result = backupModule.backupProfile(profile, 3);
+  assert.equal(result.ok, true, `бэкап сорвался на контейнере: ${result.reason ?? ''}`);
+  assert.equal(
+    fs.readFileSync(path.join(result.backup, 'pending', 'park-1', 'data', 'doc.txt'), 'utf8'),
+    'doc',
+    'содержимое контейнера не попало в копию'
+  );
+});
