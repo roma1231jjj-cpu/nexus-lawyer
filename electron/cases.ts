@@ -222,17 +222,28 @@ export function createCases(
   // содержимое отложенного объекта: файл или целое дерево папки. Одинаковое
   // имя ничего не доказывает — сравниваем фактическое содержимое (1.2)
   const hashTree = (target: string): string | null => {
-    const stat = fs.statSync(target);
+    // lstat вместо stat: неожиданные симлинки — отдельный факт о дереве,
+    // а не проход к чужому месту за его пределами (В2)
+    const stat = fs.lstatSync(target);
     if (stat.isFile()) return 'f:' + crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
+    if (stat.isSymbolicLink()) return 'l:' + fs.readlinkSync(target);
     if (!stat.isDirectory()) return null;
     const parts: string[] = [];
     const walk = (current: string, prefix: string) => {
       for (const entry of fs.readdirSync(current).sort()) {
         const full = path.join(current, entry);
         const rel = prefix ? `${prefix}/${entry}` : entry;
-        const info = fs.statSync(full);
-        if (info.isDirectory()) walk(full, rel);
-        else parts.push(`${rel}:${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`);
+        const info = fs.lstatSync(full);
+        if (info.isDirectory()) {
+          // пустой каталог — тоже часть структуры: удаление временного дерева
+          // не должно стирать пустые папки оригинала (В2)
+          parts.push(`${rel}/`);
+          walk(full, rel);
+        } else if (info.isSymbolicLink()) {
+          parts.push(`${rel}>link:${fs.readlinkSync(full)}`);
+        } else {
+          parts.push(`${rel}:${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`);
+        }
       }
     };
     walk(target, '');

@@ -1744,3 +1744,55 @@ test('live-вложение с суффиксом .deleting не переиме�
   assert.ok(issues.some((issue) => issue.note === 'legacyAmbiguous'), 'неоднозначность не сообщена');
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
+
+// --- В2: сравнение деревьев видит структуру, не только файлы ---
+test('пустой каталог оригинала не стирается сравнением деревьев (В2)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-v2-'));
+  const dataDir = path.join(root, 'data');
+  const caseDir = path.join(dataDir, 'cases', 'case-1');
+  fs.mkdirSync(path.join(caseDir, 'important-empty-folder'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'journal.json'), '[]', 'utf8');
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data.txt'), 'same', 'utf8');
+  fs.writeFileSync(path.join(caseDir, 'data.txt'), 'same', 'utf8');
+  fs.writeFileSync(
+    path.join(dataDir, 'tmp', 'journal.json'),
+    JSON.stringify([{ name: 'park-1', original: 'cases/case-1/data.txt', kind: 'file', caseId: 'case-1' }]),
+    'utf8'
+  );
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => issues.push(issue));
+  // tmp-копия — отдельный файл, оригинал — файл плюс пустой каталог рядом:
+  // деревья различны, tmp-версия сохраняется отдельным именем,
+  assert.equal(
+    fs.existsSync(path.join(caseDir, 'important-empty-folder')),
+    true,
+    'пустой каталог оригинала исчез при равных файлах'
+  );
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('симлинки не следуют за целью при сравнении деревьев (В2)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-v2-link-'));
+  const dataDir = path.join(root, 'data');
+  const caseDir = path.join(dataDir, 'cases', 'case-1');
+  fs.mkdirSync(caseDir, { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'outside.txt'), 'secret', 'utf8');
+  try {
+    fs.symlinkSync(path.join(dataDir, 'outside.txt'), path.join(caseDir, 'shortcut.txt'), 'file');
+  } catch {
+    return;
+  }
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'journal.json'), '[]', 'utf8');
+  fs.writeFileSync(
+    path.join(dataDir, 'tmp', 'journal.json'),
+    JSON.stringify([{ name: 'park-1', original: 'cases/case-1/shortcut.txt', kind: 'file', caseId: 'case-1' }]),
+    'utf8'
+  );
+  fs.mkdirSync(path.join(dataDir, 'tmp', 'park-1'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'tmp', 'park-1', 'data'), 'other', 'utf8');
+  const issues = [];
+  casesModule.createCases(dataDir, { read: () => [], write: () => {} }, (issue) => issues.push(issue));
+  // tmp-копия отличается от симлинка по типу, поэтому конфликт: версии сохранены
+  assert.ok(issues.some((issue) => issue.note === 'conflict'), 'симлинк не отличён от обычного файла');
+});
