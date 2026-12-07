@@ -191,14 +191,50 @@ export function backupProfile(
   if (!profile || !fs.existsSync(profile)) {
     return { ok: false, reason: 'profile not found', skipped };
   }
-  const stamp = stampArg ?? new Date().toISOString().replace(/[:T.]/g, '-').slice(0, 19);
+  // Б5: имя копии уникально — миллисекунды и случайный хвост, иначе две копии
+  // в одну секунду писали в один каталог и смешивали состояния. Перемешивание
+  // исключается staging-каталогом: пишем в отдельное место и лишь после
+  // проверки переставляем в финальное имя; ротации предшествует проверка копии
+  const stamp = stampArg ?? (() => {
+    const d = new Date();
+    const p = (value: number, width = 2) => String(value).padStart(width, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}-${Math.random().toString(36).slice(2, 6)}`;
+  })();
   const root = path.join(profile, '.backup');
-  const target = path.join(root, `b-${stamp}`);
   try {
-    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(root, { recursive: true });
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error), skipped };
   }
+  for (const name of fs.readdirSync(root)) {
+    // зависший staging от прерванного процесса старше часа — мусор, не состояние
+    if (!name.endsWith('.staging')) continue;
+    try {
+      const mtime = fs.statSync(path.join(root, name)).mtimeMs;
+      if (Date.now() - mtime > 60 * 60 * 1000) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+    } catch {
+      continue;
+    }
+  }
+  let stagingPath = '';
+  let finalPath = '';
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const suffix = attempt > 0 ? `-${attempt}` : '';
+    const tryStaging = path.join(root, `b-${stamp}${suffix}.staging`);
+    const tryFinal = path.join(root, `b-${stamp}${suffix}`);
+    try {
+      fs.mkdirSync(tryStaging);
+      stagingPath = tryStaging;
+      finalPath = tryFinal;
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error), skipped };
+      }
+    }
+  }
+  if (!stagingPath) return { ok: false, reason: 'no unique backup dir', skipped };
+  const target = stagingPath;
   const files: Record<string, number> = {};
   let bytes = 0;
   for (const relative of ['settings.json', 'cases.json', 'cases.json.corrupt-*', 'import.seq']) {
@@ -364,10 +400,24 @@ export function backupProfile(
     // manifest — вспомогательный файл: без него копия остаётся полной
   }
   if (missing.length) {
+    // проверка не прошла: staging остаётся на месте для разбора, а ротация
+    // старых копий не трогается — копия не признана пригодной (Б5)
     return { ok: false, backup: target, bytes, casesSkipped, skipped, complete: false, reason: 'verification failed' };
   }
-  // ok значит: файлы без пропусков. Частичные пропуски не приукрашиваются —
-  // они видны в complete и skipped
+  let renamed = '';
+  for (let attempt = 0; attempt < 8 && !renamed; attempt += 1) {
+    const suffix = attempt > 0 ? `-${attempt}` : '';
+    const candidate = path.join(root, `b-${stamp}${suffix}`);
+    try {
+      fs.renameSync(stagingPath, candidate);
+      renamed = candidate;
+    } catch {
+      /* имя занято: пробуем следующий суффикс */
+    }
+  }
+  if (!renamed) {
+    return { ok: false, reason: 'backup rename failed', skipped, backup: stagingPath };
+  }
   prune(root, keep);
-  return { ok: true, backup: target, bytes, casesSkipped, skipped, complete };
+  return { ok: true, backup: renamed, bytes, casesSkipped, skipped, complete };
 }

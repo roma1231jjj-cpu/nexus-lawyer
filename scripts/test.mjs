@@ -1682,3 +1682,35 @@ test('backupOnVersionChange: мало места на диске — копия 
     fs.statfsSync = realStatfs;
   }
 });
+
+// --- Б5: копии не смешиваются в одну секунду, staging атомарен ---
+test('две копии с одинаковым штампом не смешивают содержимое (Б5)', () => {
+  const profile = path.join(outdir, 'prof-backup-b5');
+  fs.mkdirSync(path.join(profile, 'cases', 'case-1'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases.json'), '[]', 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases', 'case-1', 'old.txt'), 'old', 'utf8');
+  const first = backupModule.backupProfile(profile, 5, undefined, 'stamp-test');
+  assert.equal(first.ok, true);
+  fs.rmSync(path.join(profile, 'cases', 'case-1', 'old.txt'), { force: true });
+  fs.writeFileSync(path.join(profile, 'cases', 'case-1', 'new.txt'), 'new', 'utf8');
+  const second = backupModule.backupProfile(profile, 5, undefined, 'stamp-test');
+  assert.equal(second.ok, true, 'вторая копия в тот же штамп сорвалась');
+  assert.notEqual(first.backup, second.backup, 'обе копии в один каталог');
+  assert.equal(fs.existsSync(path.join(first.backup, 'cases', 'case-1', 'old.txt')), true, 'первая копия перезатёрта');
+  assert.equal(fs.existsSync(path.join(second.backup, 'cases', 'case-1', 'old.txt')), false, 'вторая копия унаследовала чужой файл');
+  assert.equal(fs.existsSync(path.join(second.backup, 'cases', 'case-1', 'new.txt')), true, 'новый файл не скопирован');
+  const names = fs.readdirSync(path.join(profile, '.backup'));
+  assert.equal(names.some((name) => name.endsWith('.staging')), false, 'staging не переставлен в финальное имя');
+});
+
+test('default-штамп содержит миллисекунды и уникален (Б5)', () => {
+  const profile = path.join(outdir, 'prof-backup-b5b');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases.json'), '[]', 'utf8');
+  const a = backupModule.backupProfile(profile);
+  const b = backupModule.backupProfile(profile);
+  assert.equal(a.ok && b.ok, true);
+  assert.notEqual(a.backup, b.backup, 'две копии в один каталог');
+});
