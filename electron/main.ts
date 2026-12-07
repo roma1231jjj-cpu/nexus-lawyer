@@ -100,7 +100,14 @@ if (!app.requestSingleInstanceLock()) {
         // счётчик импорта прежней версии: по его наличию разрешаем неоднозначность
         // имён 1.0.11 (hash-время-счётчик-имя) против 1.0.9 (1.10)
         legacySeq: path.join(app.getPath('userData'), 'import.seq'),
-        onIssue: (issue) => reportIssue({ file: issue.file, note: trNow('app.importOrderAmbiguous', { file: path.basename(issue.file) }) })
+        onIssue: (issue) =>
+          reportIssue({
+            file: issue.file,
+            note:
+              issue.note === 'importOrderBroken'
+                ? trNow('app.importOrderBroken', { file: '' })
+                : trNow('app.importOrderAmbiguous', { file: path.basename(issue.file) })
+          })
       }
     );
     cases = createCases(app.getPath('userData'), store, (issue) => {

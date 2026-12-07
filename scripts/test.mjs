@@ -1884,3 +1884,21 @@ test('процесс, прочитавший мёртвый лок до чужо
   assert.equal(fs.existsSync(path.join(dir, 'profile.lock.stale')), false, 'претензия не снята');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// --- В6: повреждённый реестр порядка обнаруживается при загрузке, не при импорте ---
+test('битый import-order.json сообщает о повреждении сразу при старте (В6)', () => {
+  const userDir = path.join(outdir, 'user-broken-registry');
+  fs.mkdirSync(userDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(userDir, 'aaaaaaaaaa-zzz-pack.json'),
+    JSON.stringify({ articles: [{ id: 'v6-1', country: 'KZ', code: 'ТК РК', codeShort: 'ТК РК', number: '1', title: 'Н', text: 'Т.' }] }),
+    'utf8'
+  );
+  fs.writeFileSync(path.join(userDir, 'import-order.json'), '{ломаем', 'utf8');
+  const issues = [];
+  const laws = lawsModule.createLaws(bundled, userDir, { onIssue: (issue) => issues.push(issue) });
+  assert.ok(issues.some((issue) => issue.note === 'importOrderBroken'), 'повреждение реестра замечено только при импорте');
+  assert.ok(laws.byCountry('KZ').some((item) => item.id === 'v6-1'), 'пакеты не загрузились в запасном порядке');
+  laws.reload();
+  assert.ok(issues.some((issue) => issue.note === 'importOrderBroken'), 'после reload уведомление исчезло');
+});

@@ -372,9 +372,16 @@ export function createLaws(
             Object.entries((parsed as { files: Record<string, unknown> }).files)
               .filter((entry): entry is [string, number] => typeof entry[1] === 'number')
           );
+        } else if (fs.existsSync(path.join(dir, 'import-order.json'))) {
+          // повреждённый реестр нельзя показывать только при следующем импорте:
+          // до того поиск может использовать другую редакцию (В6)
+          opts?.onIssue?.({ file: path.join(dir, 'import-order.json'), note: 'importOrderBroken' });
         }
       } catch {
-        /* реестра может не быть: работаем по разбору имени */
+        if (fs.existsSync(path.join(dir, 'import-order.json'))) {
+          opts?.onIssue?.({ file: path.join(dir, 'import-order.json'), note: 'importOrderBroken' });
+        }
+        /* реестра может не быть или он повреждён: работаем по разбору имени */
       }
       // счётчик прежней версии разрешает неоднозначность имён 1.0.11 (1.10)
       let legacyCounter = false;
