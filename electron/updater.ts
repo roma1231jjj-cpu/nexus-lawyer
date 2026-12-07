@@ -1,9 +1,9 @@
-import { app } from 'electron';
+import { app, dialog } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { tr, type Lang } from './i18n';
 import fs from 'node:fs';
 import path from 'node:path';
-import { backupProfile } from './backup';
+import { backupProfile, backupConfirmDecision } from './backup';
 
 export type UpdateStatus = {
   stage: 'idle' | 'checking' | 'available' | 'none' | 'downloading' | 'ready' | 'error' | 'dev';
@@ -134,13 +134,47 @@ export function createUpdater(send: (status: UpdateStatus) => void, feedUrl: () 
       if (status.stage !== 'ready') {
         return { ok: false, portable: false, message: localize('idle.notReady') };
       }
+      let backup: ReturnType<typeof backupProfile> = { ok: false, reason: 'backup threw', complete: false, skipped: [] };
       try {
-        const backup = backupProfile(app.getPath('userData'));
-        if (!backup.ok) console.error('profile backup failed:', backup.reason ?? '');
-        else if (backup.casesSkipped) console.warn(
-          'profile backup: вложения больше лимита не скопированы:', backup.backup ?? '');
+        backup = backupProfile(app.getPath('userData'));
       } catch (error) {
         console.error('profile backup failed:', error instanceof Error ? error.message : String(error));
+        backup = { ok: false, reason: error instanceof Error ? error.message : String(error), complete: false, skipped: [] };
+      }
+      // неполная или сорванная копия — не повод молча выпускать установку:
+      // пользователь решает сам, справедлив ли риск (Б1, Б3)
+      const decision = backupConfirmDecision(backup);
+      if (decision.level !== 'none') {
+        try {
+          const skippedText = decision.skippedCount > 0
+            ? localize('idle.backupSkippedCount', { n: decision.skippedCount })
+            : '';
+          const casesText = decision.casesSkipped
+            ? (skippedText ? '\n' : '') + localize('idle.backupCasesOverLimit')
+            : '';
+          const choice = dialog.showMessageBoxSync({
+            type: 'warning',
+            buttons: [localize('idle.backupContinue'), localize('idle.backupCancel')],
+            defaultId: 1,
+            cancelId: 1,
+            message:
+              decision.level === 'failed'
+                ? localize('idle.backupFailed')
+                : localize('idle.backupIncomplete'),
+            detail: [
+              backup.backup ? localize('idle.backupPath', { path: backup.backup }) : '',
+              backup.reason ? localize('idle.backupReason', { reason: backup.reason }) : '',
+              skippedText + casesText
+            ].filter(Boolean).join('\n')
+          });
+          if (choice === 1) {
+            push({ stage: 'ready', message: localize('idle.backupStopped') });
+            return { ok: false, portable: false, message: localize('idle.backupStopped') };
+          }
+        } catch {
+          // окружение без диалога: не блокируем установку, но и не скываем факт
+          console.warn('profile backup incomplete:', decision.level, backup.backup ?? '', backup.reason ?? '');
+        }
       }
       setImmediate(() => autoUpdater.quitAndInstall(false, true));
       return { ok: true, portable: false };

@@ -1567,3 +1567,85 @@ test('копия профиля содержит чат, пользовател�
   const manifest = JSON.parse(fs.readFileSync(path.join(result.backup, 'manifest.json'), 'utf8'));
   assert.ok(Array.isArray(manifest.limits) && manifest.limits.length > 0, 'manifest не документирует ограничения состава');
 });
+
+// --- Б3: пропуски не молчат, копия проверяется, лимит — по делу, а не по всей папке ---
+test('ошибка копирования файла попадает в skipped и в manifest, копия не считается полной (Б3)', () => {
+  const profile = path.join(outdir, 'prof-backup-b3a');
+  fs.mkdirSync(path.join(profile, 'cases', 'case-1'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'cases', 'case-1', 'doc.txt'), 'doc', 'utf8');
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases.json'), '[]', 'utf8');
+  const realCopy = fs.copyFileSync.bind(fs);
+  fs.copyFileSync = (...args) => {
+    const from = String(args[0]);
+    if (from.endsWith('doc.txt')) throw new Error('copy failed: disk full');
+    return realCopy(...args);
+  };
+  try {
+    const result = backupModule.backupProfile(profile, 3);
+    const entry = (result.skipped ?? []).find((item) => item.path.endsWith('doc.txt'));
+    assert.ok(entry, 'ошибка копирования не зафиксирована в skipped');
+    assert.match(entry.error, /disk full/, 'причина пропуска не записана');
+    const manifest = JSON.parse(fs.readFileSync(path.join(result.backup, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.complete, false, 'manifest молча назвал копию полной');
+    assert.equal(manifest.skipped?.length ?? 0, 1, 'manifest не перечисляет пропуски');
+  } finally {
+    fs.copyFileSync = realCopy;
+  }
+});
+
+test('лимит 256 МиБ применяется к делу, а не ко всей папке вложений (Б3)', () => {
+  const profile = path.join(outdir, 'prof-backup-b3b');
+  fs.mkdirSync(path.join(profile, 'cases', 'big'), { recursive: true });
+  fs.mkdirSync(path.join(profile, 'cases', 'small'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases.json'), '[]', 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases', 'big', 'big.bin'), Buffer.alloc(6, 1), 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases', 'small', 'small.txt'), 'ok', 'utf8');
+  const result = backupModule.backupProfile(profile, 3, 5);
+  assert.equal(result.casesSkipped, true, 'превышение размера не отмечено');
+  assert.equal(fs.existsSync(path.join(result.backup, 'cases', 'small', 'small.txt')), true, 'крупное дело спрятало остальные');
+  assert.equal(fs.existsSync(path.join(result.backup, 'cases', 'big', 'big.bin')), false, 'дело сверх лимита всё-таки скопировано');
+  const skipped = (result.skipped ?? []).filter((item) => item.path.endsWith('big'));
+  assert.ok(skipped.length === 1, `лимит не зафиксирован как пропуск: ${JSON.stringify(skipped)}`);
+});
+
+test('верификация ловит отсутствующий в копии файл (Б3)', () => {
+  const profile = path.join(outdir, 'prof-backup-b3c');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ theme: 'midnight' }), 'utf8');
+  fs.writeFileSync(path.join(profile, 'cases.json'), '[]', 'utf8');
+  const realCopy = fs.copyFileSync.bind(fs);
+  fs.copyFileSync = (...args) => {
+    const to = String(args[1]);
+    if (to.endsWith('cases.json')) {
+      realCopy(...args);
+      fs.writeFileSync(to, 'x', 'utf8');
+      return;
+    }
+    return realCopy(...args);
+  };
+  try {
+    const result = backupModule.backupProfile(profile, 3);
+    assert.equal(result.complete, false, 'копия со сбоем помечена как полная');
+    assert.ok((result.skipped ?? []).some((item) => /of .* bytes/.test(item.error)), 'нескопированный файл не замечен');
+  } finally {
+    fs.copyFileSync = realCopy;
+  }
+});
+
+test('verifyFiles ловит файл, пропавший из копии после записи (Б3)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-verify-'));
+  fs.writeFileSync(path.join(dir, 'a.json'), 'aaaa', 'utf8');
+  assert.deepEqual(backupModule.verifyFiles(dir, { 'a.json': 4 }), [], 'исправная копия помечена битой');
+  assert.deepEqual(backupModule.verifyFiles(dir, { 'a.json': 5 }), ['a.json'], 'размер копии не сверяется');
+  assert.deepEqual(backupModule.verifyFiles(dir, { 'missing.json': 1 }), ['missing.json'], 'пропажа файла не замечена');
+});
+
+test('backupConfirmDecision: успешная копия не спрашивает, неполная и сорванная — спрашивают (Б3)', () => {
+  assert.equal(backupModule.backupConfirmDecision({ ok: true, skipped: [], casesSkipped: false, complete: true }).level, 'none');
+  const incomplete = backupModule.backupConfirmDecision({ ok: true, casesSkipped: true, skipped: [{ path: 'x', error: 'size' }] });
+  assert.equal(incomplete.level, 'incomplete');
+  const failed = backupModule.backupConfirmDecision({ ok: false, reason: 'x' });
+  assert.equal(failed.level, 'failed');
+});

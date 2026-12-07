@@ -4,12 +4,33 @@ import path from 'node:path';
 const KEEP = 3;
 const MAX_CASE_BYTES = 256 * 1024 * 1024;
 
+export type BackupSkip = { path: string; error: string };
+
 export type BackupResult = {
   ok: boolean;
   backup?: string;
   bytes?: number;
   casesSkipped?: boolean;
+  // перечень файлов, которые скопировать не удалось: пустой бэкап не считается успешным,
+  // а неполный — перестаёт прикрываться общим ok: true
+  skipped?: BackupSkip[];
+  complete?: boolean;
   reason?: string;
+};
+
+export type BackupDecision = { level: 'none' | 'failed' | 'incomplete'; skippedCount: number; casesSkipped: boolean };
+
+// решение по итогам копии: нужное ли подтверждение перед установкой обновления.
+// Вынесено отдельно, чтобы логика была проверяемой без Electron (Б3)
+export const backupConfirmDecision = (result: BackupResult): BackupDecision => {
+  const skippedCount = result.skipped?.length ?? 0;
+  if (!result.ok) return { level: 'failed', skippedCount, casesSkipped: true };
+  // complete === false означает: есть файлы, скопировать которые не удалось —
+  // такой сценарий не остаётся тихим «ok: true» (Б3)
+  if (result.complete === false || result.casesSkipped || skippedCount > 0) {
+    return { level: 'incomplete', skippedCount, casesSkipped: Boolean(result.casesSkipped) };
+  }
+  return { level: 'none', skippedCount: 0, casesSkipped: false };
 };
 
 const dirBytes = (dir: string): number => {
@@ -33,36 +54,73 @@ const dirBytes = (dir: string): number => {
   return total;
 };
 
-const copyFile = (source: string, target: string): number | null => {
+// отсутствие источника — норма (файла могло не быть), ошибка копирования —
+// фиксируется и далее видна в результате и manifest (Б3).
+// Размер берём по источнику: сверка с целевым размером после копии ловит
+// «полускопированные» файлы, за которые иначе выдала бы настоящий размер (Б3)
+const copyFile = (source: string, target: string, skipped: BackupSkip[]): number | null => {
+  let size = 0;
   try {
-    fs.statSync(source).size;
+    size = fs.statSync(source).size;
   } catch {
     return null;
   }
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.copyFileSync(source, target);
-  return fs.statSync(target).size;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(source, target);
+    const copied = fs.statSync(target).size;
+    if (copied !== size) throw new Error(`copied ${copied} of ${size} bytes`);
+    return size;
+  } catch (error) {
+    skipped.push({ path: source, error: error instanceof Error ? error.message : String(error) });
+    return null;
+  }
 };
 
-const copyTree = (source: string, target: string): number => {
+const copyTree = (source: string, target: string, skipped: BackupSkip[]): number => {
   let bytes = 0;
-  const entries = fs.readdirSync(source, { withFileTypes: true });
-  fs.mkdirSync(target, { recursive: true });
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(source, { withFileTypes: true });
+  } catch (error) {
+    skipped.push({ path: source, error: error instanceof Error ? error.message : String(error) });
+    return 0;
+  }
+  try {
+    fs.mkdirSync(target, { recursive: true });
+  } catch (error) {
+    skipped.push({ path: target, error: error instanceof Error ? error.message : String(error) });
+    return 0;
+  }
   for (const entry of entries) {
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
-    try {
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) bytes += copyTree(from, to);
-      else {
-        fs.copyFileSync(from, to);
-        bytes += fs.statSync(to).size;
-      }
-    } catch {
+    if (entry.isSymbolicLink()) {
+      skipped.push({ path: from, error: 'symbolic link' });
       continue;
+    }
+    if (entry.isDirectory()) bytes += copyTree(from, to, skipped);
+    else {
+      const size = copyFile(from, to, skipped);
+      if (size !== null) bytes += size;
     }
   }
   return bytes;
+};
+
+// проверка итоговой копии: manifest не гарантирует полноту, поэтому каждый
+// записанный файл существует в копии и совпадает по размеру (Б3)
+export const verifyFiles = (target: string, files: Record<string, number>): string[] => {
+  const bad: string[] = [];
+  for (const [relative, size] of Object.entries(files)) {
+    if (relative.endsWith('/')) continue;
+    try {
+      if (fs.statSync(path.join(target, relative)).size !== size) bad.push(relative);
+    } catch {
+      bad.push(relative);
+    }
+  }
+  return bad;
 };
 
 const prune = (root: string, keep: number): void => {
@@ -89,8 +147,9 @@ export function backupProfile(
   maxCaseBytes: number = MAX_CASE_BYTES,
   stampArg?: string
 ): BackupResult {
+  const skipped: BackupSkip[] = [];
   if (!profile || !fs.existsSync(profile)) {
-    return { ok: false, reason: 'profile not found' };
+    return { ok: false, reason: 'profile not found', skipped };
   }
   const stamp = stampArg ?? new Date().toISOString().replace(/[:T.]/g, '-').slice(0, 19);
   const root = path.join(profile, '.backup');
@@ -98,7 +157,7 @@ export function backupProfile(
   try {
     fs.mkdirSync(target, { recursive: true });
   } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    return { ok: false, reason: error instanceof Error ? error.message : String(error), skipped };
   }
   const files: Record<string, number> = {};
   let bytes = 0;
@@ -113,7 +172,7 @@ export function backupProfile(
         candidates = [];
       }
       for (const name of candidates) {
-        const size = copyFile(path.join(dir, name), path.join(target, path.dirname(relative), name));
+        const size = copyFile(path.join(dir, name), path.join(target, path.dirname(relative), name), skipped);
         if (size !== null) {
           files[path.dirname(relative) === '.' ? name : path.join(path.dirname(relative), name)] = size;
           bytes += size;
@@ -121,7 +180,7 @@ export function backupProfile(
       }
       continue;
     }
-    const size = copyFile(path.join(profile, relative), path.join(target, relative));
+    const size = copyFile(path.join(profile, relative), path.join(target, relative), skipped);
     if (size !== null) {
       files[relative] = size;
       bytes += size;
@@ -138,15 +197,14 @@ export function backupProfile(
       packNames = [];
     }
     for (const name of packNames) {
-      const size = copyFile(path.join(lawsDir, name), path.join(target, 'laws-user', name));
+      const size = copyFile(path.join(lawsDir, name), path.join(target, 'laws-user', name), skipped);
       if (size !== null) {
         files[`laws-user/${name}`] = size;
         bytes += size;
       }
     }
   }
-  const chatPath = path.join(profile, 'chat.json');
-  const chatSize = copyFile(chatPath, path.join(target, 'chat.json'));
+  const chatSize = copyFile(path.join(profile, 'chat.json'), path.join(target, 'chat.json'), skipped);
   if (chatSize !== null) {
     files['chat.json'] = chatSize;
     bytes += chatSize;
@@ -154,20 +212,55 @@ export function backupProfile(
   let casesSkipped = false;
   const casesDir = path.join(profile, 'cases');
   if (fs.existsSync(casesDir)) {
-    const casesBytes = dirBytes(casesDir);
-    if (casesBytes <= maxCaseBytes) {
-      const copied = copyTree(casesDir, path.join(target, 'cases'));
-      files['cases/'] = copied;
-      bytes += copied;
-    } else {
-      casesSkipped = true;
+    // лимит проверяется по каждому делу отдельно: превышение одного крупного
+    // дела не должно прятать вложения всех остальных (Б3)
+    let caseEntries: fs.Dirent[] = [];
+    try {
+      caseEntries = fs.readdirSync(casesDir, { withFileTypes: true });
+    } catch (error) {
+      skipped.push({ path: casesDir, error: error instanceof Error ? error.message : String(error) });
+    }
+    const backupCases = path.join(target, 'cases');
+    for (const entry of caseEntries) {
+      const from = path.join(casesDir, entry.name);
+      if (entry.isSymbolicLink()) {
+        skipped.push({ path: from, error: 'symbolic link' });
+        continue;
+      }
+      const size = entry.isDirectory() ? dirBytes(from) : (() => {
+        try {
+          return fs.statSync(from).size;
+        } catch {
+          return -1;
+        }
+      })();
+      if (size < 0) {
+        skipped.push({ path: from, error: 'stat failed' });
+        continue;
+      }
+      if (size > maxCaseBytes) {
+        casesSkipped = true;
+        skipped.push({ path: from, error: `size ${size} exceeds limit ${maxCaseBytes}` });
+        continue;
+      }
+      if (entry.isDirectory()) {
+        const copied = copyTree(from, path.join(backupCases, entry.name), skipped);
+        files[`cases/${entry.name}/`] = copied;
+        bytes += copied;
+      } else {
+        const copied = copyFile(from, path.join(backupCases, entry.name), skipped);
+        if (copied !== null) {
+          files[`cases/${entry.name}`] = copied;
+          bytes += copied;
+        }
+      }
     }
   }
   // журнал и контейнеры отложенных операций — в копии на своих местах (tmp/),
   // восстановление каталогом целиком возвращает профиль в исходное состояние
   const tmpDir = path.join(profile, 'tmp');
   const backupTmp = path.join(target, 'tmp');
-  const journalSize = copyFile(path.join(tmpDir, 'journal.json'), path.join(backupTmp, 'journal.json'));
+  const journalSize = copyFile(path.join(tmpDir, 'journal.json'), path.join(backupTmp, 'journal.json'), skipped);
   if (journalSize !== null) {
     files['tmp/journal.json'] = journalSize;
     bytes += journalSize;
@@ -191,17 +284,22 @@ export function backupProfile(
       }
     })();
     if (isDir) {
-      const copied = copyTree(from, path.join(backupTmp, name));
+      const copied = copyTree(from, path.join(backupTmp, name), skipped);
       files[`tmp/${name}/`] = copied;
       bytes += copied;
       continue;
     }
-    const size = copyFile(from, path.join(backupTmp, name));
+    const size = copyFile(from, path.join(backupTmp, name), skipped);
     if (size !== null) {
       files[`tmp/${name}`] = size;
       bytes += size;
     }
   }
+  const missing = verifyFiles(target, files);
+  for (const relative of missing) {
+    skipped.push({ path: relative, error: 'verification failed' });
+  }
+  const complete = skipped.length === 0;
   try {
     fs.writeFileSync(
       path.join(target, 'manifest.json'),
@@ -211,6 +309,8 @@ export function backupProfile(
           casesSkipped,
           bytes,
           files,
+          skipped,
+          complete,
           // точный состав копии: Local Storage (черновики документов) средствами
           // приложения не копируется — директория открытого рантайма
           limits: ['Local Storage: черновики документов не входят в копию']
@@ -223,6 +323,11 @@ export function backupProfile(
   } catch {
     // manifest — вспомогательный файл: без него копия остаётся полной
   }
+  if (missing.length) {
+    return { ok: false, backup: target, bytes, casesSkipped, skipped, complete: false, reason: 'verification failed' };
+  }
+  // ok значит: файлы без пропусков. Частичные пропуски не приукрашиваются —
+  // они видны в complete и skipped
   prune(root, keep);
-  return { ok: true, backup: target, bytes, casesSkipped };
+  return { ok: true, backup: target, bytes, casesSkipped, skipped, complete };
 }
