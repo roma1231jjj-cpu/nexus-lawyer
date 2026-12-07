@@ -1,0 +1,4 @@
+ace8c0f203448eeb761daf20add4cbcdb950044fc358a1884c861606ad0dc0ea  nexus-lawyer-setup-1.0.14.exe
+a9022ec06cf0e1025eb08645b03c28b45365b2fd074d3c91342d963a1136fdd9  nexus-lawyer-setup-1.0.14.exe.blockmap
+53a547da6a9a87fb0974b1d4a6b999708d0e84bf752b863be611583ed5387844  nexus-lawyer-1.0.14-portable.exe
+f0c02a3075ee83a0d59b75f1fd456e65ed1c2d271c8829524fdf7c1bd375e129  nexus-lawyer-1.0.14-portable.zip

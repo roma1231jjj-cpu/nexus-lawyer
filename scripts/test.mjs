@@ -1542,8 +1542,28 @@ test('бэкап копирует контейнеры отложенных оп
   const result = backupModule.backupProfile(profile, 3);
   assert.equal(result.ok, true, `бэкап сорвался на контейнере: ${result.reason ?? ''}`);
   assert.equal(
-    fs.readFileSync(path.join(result.backup, 'pending', 'park-1', 'data', 'doc.txt'), 'utf8'),
+    fs.readFileSync(path.join(result.backup, 'tmp', 'park-1', 'data', 'doc.txt'), 'utf8'),
     'doc',
     'содержимое контейнера не попало в копию'
   );
+});
+
+test('копия профиля содержит чат, пользовательские пакеты и журнал на исходных местах (Б2)', () => {
+  const profile = path.join(outdir, 'prof-backup-b2');
+  fs.mkdirSync(path.join(profile, 'laws-user'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'chat.json'), '[{"role":"user","text":"привет"}]', 'utf8');
+  fs.writeFileSync(path.join(profile, 'laws-user', 'pack.json'), '{"articles":[]}', 'utf8');
+  fs.writeFileSync(path.join(profile, 'laws-user', 'import-order.json'), JSON.stringify({ last: 1, files: {} }), 'utf8');
+  fs.writeFileSync(path.join(profile, 'settings.json'), '{}', 'utf8');
+  fs.mkdirSync(path.join(profile, 'tmp'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'tmp', 'journal.json'), '[]', 'utf8');
+  const result = backupModule.backupProfile(profile, 3);
+  assert.equal(result.ok, true);
+  assert.equal(fs.existsSync(path.join(result.backup, 'chat.json')), true, 'история чата не в копии');
+  assert.equal(fs.existsSync(path.join(result.backup, 'laws-user', 'pack.json')), true, 'пользовательский пакет не в копии');
+  assert.equal(fs.existsSync(path.join(result.backup, 'laws-user', 'import-order.json')), true, 'реестр порядка не в копии');
+  assert.equal(fs.existsSync(path.join(result.backup, 'tmp', 'journal.json')), true, 'журнал не на исходном месте в копии');
+  assert.equal(fs.existsSync(path.join(result.backup, 'import-order.json')), false, 'реестр лежит в корне копии, а не в laws-user');
+  const manifest = JSON.parse(fs.readFileSync(path.join(result.backup, 'manifest.json'), 'utf8'));
+  assert.ok(Array.isArray(manifest.limits) && manifest.limits.length > 0, 'manifest не документирует ограничения состава');
 });

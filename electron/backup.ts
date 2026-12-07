@@ -127,11 +127,29 @@ export function backupProfile(
       bytes += size;
     }
   }
-  const orderDir = path.join(profile, 'laws-user');
-  const orderSize = copyFile(path.join(orderDir, 'import-order.json'), path.join(target, 'import-order.json'));
-  if (orderSize !== null) {
-    files['import-order.json'] = orderSize;
-    bytes += orderSize;
+  // пользовательские пакеты целиком, включая реестр порядка: копия на своих
+  // исходных местах, чтобы восстановление каталогом возвращало профиль точно
+  const lawsDir = path.join(profile, 'laws-user');
+  if (fs.existsSync(lawsDir)) {
+    let packNames: string[] = [];
+    try {
+      packNames = fs.readdirSync(lawsDir).filter((name) => name.endsWith('.json'));
+    } catch {
+      packNames = [];
+    }
+    for (const name of packNames) {
+      const size = copyFile(path.join(lawsDir, name), path.join(target, 'laws-user', name));
+      if (size !== null) {
+        files[`laws-user/${name}`] = size;
+        bytes += size;
+      }
+    }
+  }
+  const chatPath = path.join(profile, 'chat.json');
+  const chatSize = copyFile(chatPath, path.join(target, 'chat.json'));
+  if (chatSize !== null) {
+    files['chat.json'] = chatSize;
+    bytes += chatSize;
   }
   let casesSkipped = false;
   const casesDir = path.join(profile, 'cases');
@@ -145,10 +163,13 @@ export function backupProfile(
       casesSkipped = true;
     }
   }
+  // журнал и контейнеры отложенных операций — в копии на своих местах (tmp/),
+  // восстановление каталогом целиком возвращает профиль в исходное состояние
   const tmpDir = path.join(profile, 'tmp');
-  const journalSize = copyFile(path.join(tmpDir, 'journal.json'), path.join(target, 'journal.json'));
+  const backupTmp = path.join(target, 'tmp');
+  const journalSize = copyFile(path.join(tmpDir, 'journal.json'), path.join(backupTmp, 'journal.json'));
   if (journalSize !== null) {
-    files['journal.json'] = journalSize;
+    files['tmp/journal.json'] = journalSize;
     bytes += journalSize;
   }
   const pendingNames = (() => {
@@ -170,14 +191,14 @@ export function backupProfile(
       }
     })();
     if (isDir) {
-      const copied = copyTree(from, path.join(target, 'pending', name));
-      files[`pending/${name}/`] = copied;
+      const copied = copyTree(from, path.join(backupTmp, name));
+      files[`tmp/${name}/`] = copied;
       bytes += copied;
       continue;
     }
-    const size = copyFile(from, path.join(target, 'pending', name));
+    const size = copyFile(from, path.join(backupTmp, name));
     if (size !== null) {
-      files[`pending/${name}`] = size;
+      files[`tmp/${name}`] = size;
       bytes += size;
     }
   }
@@ -189,7 +210,10 @@ export function backupProfile(
           created: new Date().toISOString(),
           casesSkipped,
           bytes,
-          files
+          files,
+          // точный состав копии: Local Storage (черновики документов) средствами
+          // приложения не копируется — директория открытого рантайма
+          limits: ['Local Storage: черновики документов не входят в копию']
         },
         null,
         2
