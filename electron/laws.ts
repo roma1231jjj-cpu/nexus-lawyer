@@ -58,8 +58,11 @@ export const parseImportName = (
     const seq = Number.parseInt(counter[3], 36);
     if (stampPlausible(stamp) && seq > 0 && seq < 1_000_000) {
       // без счётчика прежней версии счётчиком могло оказаться начало имени:
-      // консервативно считаем старым форматом и помечаем спорное имя (1.10)
-      return legacySeq ? { stamp, seq } : { stamp, seq: 0, disputed: true };
+      // консервативно считаем старым форматом и помечаем спорное имя (1.10).
+      // В5: даже наличие import.seq не доказывает происхождение каждого файла —
+      // на смешанном профиле 1.0.9+1.0.11 первый сегмент старого имени
+      // неотличим от счётчика, поэтому спорное имя помечается всегда
+      return legacySeq ? { stamp, seq, disputed: true } : { stamp, seq: 0, disputed: true };
     }
   }
   const oldFormat = /^([0-9a-f]{10})-([0-9a-z]+)-(.+)$/.exec(name);
@@ -283,6 +286,7 @@ export function createLaws(
   const articles: Article[] = [];
   const countries = new Map<string, Country>();
   let df = new Map<string, number>();
+  const reportedAmbiguous = new Set<string>();
   let index: {
     article: Article;
     full: string;
@@ -391,7 +395,12 @@ export function createLaws(
         const parsed = parseImportName(name, legacyCounter);
         if (parsed) {
           metas.set(name, { reg: undefined, stamp: parsed.stamp, seq: parsed.seq, disputed: parsed.disputed === true });
-          if (parsed.disputed) opts?.onIssue?.({ file: path.join(dir, name), note: 'ambiguousImport' });
+          // спорное имя сообщаем один раз на имя файла: reload не должен
+          // досаждать одним и тем же предупреждением на каждый перезаход (В5)
+          if (parsed.disputed && !reportedAmbiguous.has(name)) {
+            reportedAmbiguous.add(name);
+            opts?.onIssue?.({ file: path.join(dir, name), note: 'ambiguousImport' });
+          }
           continue;
         }
         try {

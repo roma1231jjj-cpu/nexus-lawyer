@@ -1432,13 +1432,21 @@ test('сбой записи реестра отменяет импорт пак�
 });
 
 // --- 1.10: формат 1.0.11 ---
-test('имена 1.0.11 (hash-время-счётчик-имя) распознаются по счётчику (1.10)', () => {
+test('имена 1.0.11 (hash-время-счётчик-имя) распознаются по счётчику, но спорны всегда (1.10, В5)', () => {
   const t = Date.now();
-  assert.deepEqual(lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-5-law.json`, true), { stamp: t, seq: 5 });
+  assert.deepEqual(lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-5-law.json`, true), { stamp: t, seq: 5, disputed: true });
   const parsed = lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-5-law.json`);
   assert.equal(parsed.stamp, t);
   assert.equal(parsed.seq, 0);
   assert.equal(parsed.disputed, true, 'спорное имя должно быть помечено');
+});
+
+test('наличие import.seq не снимает неоднозначность старого имени (В5)', () => {
+  const t = Date.now();
+  // старое имя 1.0.9 «hash-время-my-old-pack.json»: сегмент «my» неотличим от счётчика,
+  // потому помечается спорным даже при существующем import.seq прежней версии
+  const parsed = lawsModule.parseImportName(`aaaaaaaaaa-${t.toString(36)}-my-old-pack.json`, true);
+  assert.equal(parsed.disputed, true, 'сегмент старого имени принят за счётчик без пометки');
 });
 
 test('порядок пакетов 1.0.11 с равным временем решает счётчик (1.10)', () => {
@@ -1468,6 +1476,8 @@ test('спорные имена пакетов попадают в уведом�
   const laws = lawsModule.createLaws(bundled, userDir, { onIssue: (issue) => issues.push(issue) });
   assert.ok(laws.counts().articles > 0);
   assert.ok(issues.some((issue) => issue.note === 'ambiguousImport' && issue.file.includes('my-pack')), 'спорное имя не показано');
+  laws.reload();
+  assert.equal(issues.filter((issue) => issue.note === 'ambiguousImport').length, 1, 'спорное имя докладывается на каждый reload');
 });
 
 // --- 1.11: сборка не перезаписывает иконку ---
