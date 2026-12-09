@@ -1793,6 +1793,7 @@ test('симлинки не следуют за целью при сравнен
   } catch {
     return;
   }
+  fs.mkdirSync(path.join(dataDir, 'tmp'), { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'tmp', 'journal.json'), '[]', 'utf8');
   fs.writeFileSync(
     path.join(dataDir, 'tmp', 'journal.json'),

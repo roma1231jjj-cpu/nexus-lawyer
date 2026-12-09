@@ -16,7 +16,9 @@
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",
     "shots": "node scripts/screenshots.mjs",
-    "test": "node --test scripts/test.mjs",
+    "test": "npm run --ignore-scripts test:core && npm run test:ui",
+    "test:core": "node --test scripts/test.mjs",
+    "test:ui": "node --test scripts/test-ui.mjs",
     "icon": "electron scripts/icon-render.mjs",
     "dist": "npm run build && node scripts/dist.mjs"
   },
