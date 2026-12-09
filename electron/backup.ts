@@ -33,7 +33,7 @@ export const backupConfirmDecision = (result: BackupResult): BackupDecision => {
   return { level: 'none', skippedCount: 0, casesSkipped: false };
 };
 
-const dirBytes = (dir: string): number => {
+const dirBytes = (dir: string, exclude?: string): number => {
   let total = 0;
   let entries: fs.Dirent[] = [];
   try {
@@ -43,6 +43,10 @@ const dirBytes = (dir: string): number => {
   }
   for (const entry of entries) {
     const target = path.join(dir, entry.name);
+    // предыдущие копии — это не «данные, для которых запасаем место»:
+    // без исключения оценка места росла с каждой копией и со временем
+    // ложно блокировала новые копии
+    if (exclude && entry.name === exclude) continue;
     try {
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) total += dirBytes(target);
@@ -52,6 +56,26 @@ const dirBytes = (dir: string): number => {
     }
   }
   return total;
+};
+
+// «свежий профиль» — не отсутствие одного settings.json, а отсутствие любых
+// пользовательских данных: настройки могли не сохраниться, а дела/заметки — occupied
+const profileHasContent = (profile: string): boolean => {
+  for (const name of ['cases', 'laws-user', 'tmp']) {
+    try {
+      if (fs.existsSync(path.join(profile, name)) && fs.readdirSync(path.join(profile, name)).length > 0) return true;
+    } catch {
+      return true;
+    }
+  }
+  for (const name of ['cases.json', 'chat.json', 'import.seq']) {
+    if (fs.existsSync(path.join(profile, name))) return true;
+  }
+  try {
+    return fs.readdirSync(profile).some((name) => name.startsWith('settings.json.corrupt-'));
+  } catch {
+    return true;
+  }
 };
 
 // отсутствие источника — норма (файла могло не быть), ошибка копирования —
@@ -77,7 +101,13 @@ const copyFile = (source: string, target: string, skipped: BackupSkip[]): number
   }
 };
 
-const copyTree = (source: string, target: string, skipped: BackupSkip[]): number => {
+const copyTree = (
+  source: string,
+  target: string,
+  skipped: BackupSkip[],
+  files?: Record<string, number>,
+  prefix?: string
+): number => {
   let bytes = 0;
   let entries: fs.Dirent[];
   try {
@@ -99,10 +129,15 @@ const copyTree = (source: string, target: string, skipped: BackupSkip[]): number
       skipped.push({ path: from, error: 'symbolic link' });
       continue;
     }
-    if (entry.isDirectory()) bytes += copyTree(from, to, skipped);
+    if (entry.isDirectory()) bytes += copyTree(from, to, skipped, files, prefix ? `${prefix}/${entry.name}` : entry.name);
     else {
       const size = copyFile(from, to, skipped);
-      if (size !== null) bytes += size;
+      if (size !== null) {
+        // размер каждого вложенного файла попадает в manifest: verifyFiles()
+        // сверяет его уже пофайлово, а не только верхний уровень дерева
+        if (files && prefix) files[`${prefix}/${entry.name}`] = size;
+        bytes += size;
+      }
     }
   }
   return bytes;
@@ -152,7 +187,7 @@ export const backupOnVersionChange = (
   opts?: { keep?: number; maxCaseBytes?: number }
 ): StartupBackup => {
   if (!profile || !fs.existsSync(profile)) return { ran: false, reason: 'no profile' };
-  if (!fs.existsSync(path.join(profile, 'settings.json'))) return { ran: false, reason: 'fresh profile' };
+  if (!profileHasContent(profile)) return { ran: false, reason: 'fresh profile' };
   const markerFile = path.join(profile, '.backup', 'last-version.json');
   let last = '';
   try {
@@ -164,13 +199,15 @@ export const backupOnVersionChange = (
   try {
     const stats = fs.statfsSync(profile);
     const free = stats.bavail * stats.bsize;
-    const need = dirBytes(profile) + 64 * 1024 * 1024;
+    const need = dirBytes(profile, '.backup') + 64 * 1024 * 1024;
     if (free < need) return { ran: false, reason: `not enough disk space: ${free} < ${need}` };
   } catch {
     /* statfs недоступен — копируем без предварительной оценки */
   }
   const result = backupProfile(profile, opts?.keep, opts?.maxCaseBytes);
-  if (result.ok) {
+  // маркер «уже скопировано для этой версии» ставится только на полной копии:
+  // неполная копия при следующем запуске повторится, иначе дыра навсегда
+  if (result.ok && result.complete) {
     try {
       fs.mkdirSync(path.join(profile, '.backup'), { recursive: true });
       fs.writeFileSync(markerFile, JSON.stringify({ version, stamp: new Date().toISOString() }), 'utf8');
@@ -237,7 +274,9 @@ export function backupProfile(
   const target = stagingPath;
   const files: Record<string, number> = {};
   let bytes = 0;
-  for (const relative of ['settings.json', 'cases.json', 'cases.json.corrupt-*', 'import.seq']) {
+  // settings.json.corrupt-* и tmp/journal.bak.json — часть состояния профиля:
+  // их отсутствие в копии ломало бы восстановление «каталогом целиком»
+  for (const relative of ['settings.json', 'settings.json.corrupt-*', 'cases.json', 'cases.json.corrupt-*', 'import.seq']) {
     if (relative.includes('*')) {
       const dir = path.join(profile, path.dirname(relative));
       const base = path.basename(relative);
@@ -320,7 +359,7 @@ export function backupProfile(
         continue;
       }
       if (entry.isDirectory()) {
-        const copied = copyTree(from, path.join(backupCases, entry.name), skipped);
+        const copied = copyTree(from, path.join(backupCases, entry.name), skipped, files, `cases/${entry.name}`);
         files[`cases/${entry.name}/`] = copied;
         bytes += copied;
       } else {
@@ -341,6 +380,11 @@ export function backupProfile(
     files['tmp/journal.json'] = journalSize;
     bytes += journalSize;
   }
+  const journalBakSize = copyFile(path.join(tmpDir, 'journal.bak.json'), path.join(backupTmp, 'journal.bak.json'), skipped);
+  if (journalBakSize !== null) {
+    files['tmp/journal.bak.json'] = journalBakSize;
+    bytes += journalBakSize;
+  }
   const pendingNames = (() => {
     try {
       return fs.existsSync(tmpDir) ? fs.readdirSync(tmpDir).filter((name) => !name.startsWith('journal')) : [];
@@ -360,7 +404,7 @@ export function backupProfile(
       }
     })();
     if (isDir) {
-      const copied = copyTree(from, path.join(backupTmp, name), skipped);
+      const copied = copyTree(from, path.join(backupTmp, name), skipped, files, `tmp/${name}`);
       files[`tmp/${name}/`] = copied;
       bytes += copied;
       continue;

@@ -40,6 +40,7 @@ export const ru = {
  'app.unknownQuarantined': 'Неизвестный объект в tmp перемещён в карантин tmp/quarantine, содержимое не тронуто: {file}',
  'app.unknownUntouched': 'Неизвестный объект в tmp не удалось поместить в карантин, он остался на месте: {file}',
  'app.startupBackupFailed': 'Копия профиля не создана при обновлении версии: {reason}. Скопируйте папку данных вручную до открытия дел.',
+ 'app.startupBackupPartial': 'Копия профиля неполная: не вошло {n} объектов ({files}…). Полный список в manifest.json копии.',
  'app.importOrderAmbiguous': 'Неоднозначное имя пакета прежней версии, порядок может быть неточным: {file}',
  'app.importOrderBroken': 'Реестр порядка импорта повреждён, копия сохранена: {file}',
  'app.importOrderFailed': 'не удалось записать реестр порядка импорта, пакет не применён',

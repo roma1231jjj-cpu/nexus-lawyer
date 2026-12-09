@@ -474,7 +474,26 @@ export function createCases(
       return;
     }
     const known = new Set([...journal.map((tx) => tx.name), 'journal.json', 'journal.bak.json', 'journal.json.tmp', 'quarantine']);
-    const unknown = orphans.filter((name) => !known.has(name));
+    // пустой каталог в tmp не несёт данных (например, остаток конфликта):
+    // карантин для него — ложная тревога, просто убираем
+    const unknown = orphans.filter((name) => {
+      if (known.has(name)) return false;
+      try {
+        const full = path.join(tmp(), name);
+        return !(fs.statSync(full).isDirectory() && fs.readdirSync(full).length === 0);
+      } catch {
+        return true;
+      }
+    });
+    for (const name of orphans) {
+      if (known.has(name)) continue;
+      try {
+        const full = path.join(tmp(), name);
+        if (fs.statSync(full).isDirectory() && fs.readdirSync(full).length === 0) fs.rmdirSync(full);
+      } catch {
+        continue;
+      }
+    }
     if (!unknown.length) return;
     if (!fs.existsSync(journalFile()) && !fs.existsSync(journalBackup())) {
       // обоих журналов нет, а в tmp что-то лежит: состояние неопределённое,

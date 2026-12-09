@@ -84,11 +84,25 @@ if (!app.requestSingleInstanceLock()) {
     // Б4: копия до первых миграций — createCases() ниже двигает дела и журнал,
     // а следующая копия создалась бы только кнопкой новой установки
     const startupBackup = backupOnVersionChange(app.getPath('userData'), app.getVersion());
-    if (startupBackup.ran && startupBackup.result && !startupBackup.result.ok) {
-      reportIssue({
-        file: startupBackup.result.backup ?? path.join(app.getPath('userData'), '.backup'),
-        note: tr(resolveLang('ru'), 'app.startupBackupFailed', { reason: startupBackup.result.reason ?? '' })
-      });
+    if (startupBackup.ran && startupBackup.result) {
+      const result = startupBackup.result;
+      if (!result.ok) {
+        reportIssue({
+          file: result.backup ?? path.join(app.getPath('userData'), '.backup'),
+          note: tr(resolveLang('ru'), 'app.startupBackupFailed', { reason: result.reason ?? '' })
+        });
+      } else if (result.complete === false) {
+        // неполная копия не остаётся невидимой: пользователь должен знать,
+        // что вошло не всё и где лежит копия
+        const skippedNames = (result.skipped ?? []).slice(0, 3).map((item) => path.basename(item.path)).join(', ');
+        reportIssue({
+          file: result.backup ?? path.join(app.getPath('userData'), '.backup'),
+          note: tr(resolveLang('ru'), 'app.startupBackupPartial', {
+            n: result.skipped?.length ?? 0,
+            files: skippedNames
+          })
+        });
+      }
     }
     store = createStore(app.getPath('userData'), reportIssue);
     // trNow объявлен на уровне модуля: sweep выполняется прямо при
@@ -105,7 +119,7 @@ if (!app.requestSingleInstanceLock()) {
             file: issue.file,
             note:
               issue.note === 'importOrderBroken'
-                ? trNow('app.importOrderBroken', { file: '' })
+                ? trNow('app.importOrderBroken', { file: path.basename(issue.file) })
                 : trNow('app.importOrderAmbiguous', { file: path.basename(issue.file) })
           })
       }
@@ -229,9 +243,9 @@ const quarantineImportRegistry = (userDir: string) => {
   const backup = `${importRegistryFile(userDir)}.corrupt-${stamp}`;
   try {
     fs.renameSync(importRegistryFile(userDir), backup);
-    reportIssue({ file: 'laws-user/import-order.json', backup, note: trNow('app.importOrderBroken') });
+    reportIssue({ file: 'laws-user/import-order.json', backup, note: trNow('app.importOrderBroken', { file: path.basename(backup) }) });
   } catch {
-    reportIssue({ file: 'laws-user/import-order.json', blocked: true, note: trNow('app.importOrderBroken') });
+    reportIssue({ file: 'laws-user/import-order.json', blocked: true, note: trNow('app.importOrderBroken', { file: 'import-order.json' }) });
   }
 };
 

@@ -89,6 +89,31 @@ export function acquireProfileLock(
       return claimActive() ? 'foreign' : 'mine';
     }
   };
+  // .old-<pid>-<rand> — архив снятого лока: пригоден для разбора инцидента,
+  // но копиться бесконечно не должен. Держим последние три
+  const cleanupLockRemains = (): void => {
+    let olds: string[] = [];
+    try {
+      olds = fs.readdirSync(path.dirname(lockPath)).filter((name) => name.startsWith(path.basename(lockPath) + '.old-'));
+    } catch {
+      return;
+    }
+    olds.sort((a, b) => {
+      try {
+        return fs.statSync(path.join(path.dirname(lockPath), b)).mtimeMs - fs.statSync(path.join(path.dirname(lockPath), a)).mtimeMs;
+      } catch {
+        return 0;
+      }
+    });
+    for (const name of olds.slice(3)) {
+      try {
+        fs.rmSync(path.join(path.dirname(lockPath), name), { force: true });
+      } catch {
+        continue;
+      }
+    }
+  };
+  cleanupLockRemains();
   // забираем устаревший лок только если он не менялся с момента проверки:
   // сравнение содержимого отсекает перехват уже обновлённого лока (В4)
   const removeUntouched = (expected: { pid: number; stamp: number } | null): boolean => {
@@ -117,6 +142,7 @@ export function acquireProfileLock(
             } catch {
               /* лок уже снят */
             }
+            cleanupLockRemains();
           }
         }
       };

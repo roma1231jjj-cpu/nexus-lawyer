@@ -42,6 +42,7 @@ export const en: Record<MainKey, string> = {
  'app.unknownQuarantined': 'An unknown object in tmp was moved to the quarantine at tmp/quarantine, contents untouched: {file}',
  'app.unknownUntouched': 'An unknown object in tmp could not be moved to the quarantine, it stays in place: {file}',
  'app.startupBackupFailed': 'Profile backup was not created during the version update: {reason}. Copy the data folder manually before opening cases.',
+ 'app.startupBackupPartial': 'Profile backup is incomplete: {n} object(s) skipped ({files}…). See the copy manifest.json for the full list.',
  'app.importOrderAmbiguous': 'Ambiguous legacy pack name, the order may be inaccurate: {file}',
  'app.importOrderBroken': 'The import order registry is damaged, a copy is saved: {file}',
  'app.importOrderFailed': 'failed to write the import order registry, the pack was not applied',
