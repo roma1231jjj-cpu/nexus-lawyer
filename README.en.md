@@ -61,10 +61,10 @@ The full roadmap lives in `docs/TODO.md`.
 Final wave of the fourth audit: one confirmation instead of three, a backup that neither crashes nor keeps silent, quarantine instead of blind deletion.
 
 - **API key deletion — a single dialog** from any scenario: button click, empty-field blur, Tab+Enter all lead to one confirmation; cancelling restores the value. Covered by jsdom UI tests of real mouse/keyboard event order (5 scenarios).
-- **Backup rewritten.** Containers of unfinished operations are copied as trees (previously it crashed on `tmp/<id>/data`); the copy is complete: `chat.json`, the whole `laws-user` folder (packages and import-order registry), the journal, tmp containers in place. A 256 MiB per-case limit applies, copied files are verified by size.
-- **Errors and skips are reported:** the manifest records `skipped`, and a partial or broken copy asks for confirmation before the update is applied.
-- **Migration is safe:** the live 1.0.9 attachment (`.deleting-*` mask) is never renamed; ambiguous segments are marked `disputed`; unknown tmp objects go to `tmp/quarantine` instead of being deleted; the stale-lock interception race is closed with an atomic claim; `import-order.json` damage is reported immediately at startup.
-- **Tests:** full run 96/96, lockfile in sync with the version (sync test included).
+- **Backup rewritten.** Containers of unfinished operations are copied as trees (previously it crashed on `tmp/<id>/data`); the copy is complete: `chat.json`, the whole `laws-user` folder (packages and import-order registry), the journal, tmp containers in place. A 256 MiB per-case limit applies; every copied file is verified by size against the source, attachments are verified per-file (the copy `manifest.json` records each file's size).
+- **Errors and skips are reported:** the manifest records `skipped`; an incomplete startup copy says what didn't make it (count and names); the version marker is written only for complete copies; "fresh profile" is detected by any content, and the disk-space estimate ignores previous copies.
+- **Migration is safe:** the live 1.0.9 attachment (`.deleting-*` mask) is never renamed; unknown tmp objects go to `tmp/quarantine` instead of being deleted, empty folders are removed right away; the stale-lock interception race is closed with an atomic claim; `import-order.json` damage is reported immediately at startup, with the copy path.
+- **Tests:** full run 101 (96 core + 5 jsdom UI), lockfile in sync with the version (sync test included).
 
 ## What's new in 1.0.14
 
