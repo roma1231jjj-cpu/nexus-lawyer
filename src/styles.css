@@ -1824,3 +1824,29 @@ select.input {
   background: var(--err-soft);
   color: var(--err);
 }
+
+/* ===== v3 «Риска» =====
+   Акцент — кобальт (hue 220), не фиолетовый. Без блюра/стекломорфизма.
+   Тёмная тема — тёплый графит, светлая — бумага. Переопределяет --accent-*
+   для каждой темы, не трогая остальную вёрстку. */
+:root[data-theme="midnight"] {
+  --accent: #2447C9;
+  --accent-hover: #1B3AA8;
+  --accent-2: #142E8C;
+  --accent-soft: #1C2744;
+  --accent-contrast: #F7F4ED;
+}
+:root[data-theme="ivory"] {
+  --accent: #2447C9;
+  --accent-hover: #1B3AA8;
+  --accent-2: #142E8C;
+  --accent-soft: #E3E9FA;
+  --accent-contrast: #FFFFFF;
+}
+:root[data-theme="aurum"] {
+  --accent: #2447C9;
+  --accent-hover: #1B3AA8;
+  --accent-2: #142E8C;
+  --accent-soft: #1C2744;
+  --accent-contrast: #F7F4ED;
+}

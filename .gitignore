@@ -16,3 +16,4 @@ screenshots/*.tmp
 err.txt
 out.txt
 builder-debug.yml
+versions/v*/manifest.json
