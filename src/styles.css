@@ -9,84 +9,84 @@
 }
 
 :root[data-theme="midnight"] {
-  --bg: #0b0c0e;
-  --bg-deep: #0b0c0e;
-  --surface: #121417;
-  --raised: #191c20;
-  --text: #edeef0;
-  --muted: #a0a7b0;
-  --dim: #6e7681;
-  --accent: #e8a33d;
-  --accent-hover: #f2b14e;
-  --accent-2: #ce8e2c;
-  --accent-soft: #2b2214;
-  --accent-contrast: #17130a;
-  --glass: #121417;
-  --glass-strong: #191c20;
-  --glass-soft: rgba(255, 255, 255, 0.03);
-  --line: #1f2328;
-  --line-strong: #3a414b;
+  --bg: #171613;
+  --bg-deep: #100f0d;
+  --surface: #26241f;
+  --raised: #33312a;
+  --text: #eeeae0;
+  --muted: #c4bfb0;
+  --dim: #a29c8b;
+  --accent: #6e9bff;
+  --accent-hover: #8aaeff;
+  --accent-2: #5584f0;
+  --accent-soft: #1c2744;
+  --accent-contrast: #171613;
+  --glass: #26241f;
+  --glass-strong: #33312a;
+  --glass-soft: rgba(238, 234, 224, 0.04);
+  --line: #33312a;
+  --line-strong: #57534a;
   --shadow: none;
-  --ok: #40a85b;
-  --warn: #e8a33d;
-  --err: #e5534b;
-  --err-soft: #2b1514;
-  --user-bubble: #2b2214;
+  --ok: #5bc48a;
+  --warn: #e5b53b;
+  --err: #f2736b;
+  --err-soft: #351b19;
+  --user-bubble: #1c2744;
   --composer-fade: transparent;
 }
 
 :root[data-theme="ivory"] {
   color-scheme: light;
-  --bg: #f6f4ef;
-  --bg-deep: #f6f4ef;
-  --surface: #fcfaf6;
+  --bg: #f7f4ed;
+  --bg-deep: #eeeae0;
+  --surface: #fffefa;
   --raised: #ffffff;
-  --text: #201e19;
-  --muted: #5c584e;
-  --dim: #8a8578;
-  --accent: #9a650d;
-  --accent-hover: #845509;
-  --accent-2: #6f4607;
-  --accent-soft: #f3e8cf;
+  --text: #171613;
+  --muted: #33312a;
+  --dim: #57534a;
+  --accent: #2447c9;
+  --accent-hover: #1b3aa8;
+  --accent-2: #142e8c;
+  --accent-soft: #e3e9fa;
   --accent-contrast: #ffffff;
-  --glass: #fcfaf6;
+  --glass: #fffefa;
   --glass-strong: #ffffff;
-  --glass-soft: #efede7;
-  --line: #e8e3d8;
-  --line-strong: #bfb8a8;
+  --glass-soft: #eeeae0;
+  --line: #dedacd;
+  --line-strong: #c4bfb0;
   --shadow: none;
-  --ok: #2e8a44;
-  --warn: #9a650d;
-  --err: #c43d36;
-  --err-soft: #f7e4e2;
-  --user-bubble: #f3e8cf;
+  --ok: #166a3c;
+  --warn: #8a5a00;
+  --err: #b42318;
+  --err-soft: #fce8e5;
+  --user-bubble: #e3e9fa;
   --composer-fade: transparent;
 }
 
 :root[data-theme="aurum"] {
-  --bg: #0c0b09;
-  --bg-deep: #0c0b09;
-  --surface: #14120e;
-  --raised: #1b1812;
-  --text: #edeef0;
-  --muted: #a39c8d;
-  --dim: #716c5f;
-  --accent: #e8a33d;
-  --accent-hover: #f2b14e;
-  --accent-2: #ce8e2c;
-  --accent-soft: #2b2214;
-  --accent-contrast: #17130a;
-  --glass: #14120e;
-  --glass-strong: #1b1812;
-  --glass-soft: rgba(255, 244, 224, 0.03);
-  --line: #211e17;
-  --line-strong: #3d382c;
+  --bg: #171613;
+  --bg-deep: #100f0d;
+  --surface: #26241f;
+  --raised: #33312a;
+  --text: #eeeae0;
+  --muted: #c4bfb0;
+  --dim: #a29c8b;
+  --accent: #e5b53b;
+  --accent-hover: #f0c65c;
+  --accent-2: #c99a22;
+  --accent-soft: #2e2610;
+  --accent-contrast: #171613;
+  --glass: #26241f;
+  --glass-strong: #33312a;
+  --glass-soft: rgba(238, 234, 224, 0.04);
+  --line: #33312a;
+  --line-strong: #57534a;
   --shadow: none;
-  --ok: #40a85b;
-  --warn: #e8a33d;
-  --err: #e5534b;
-  --err-soft: #2b1514;
-  --user-bubble: #2b2214;
+  --ok: #5bc48a;
+  --warn: #e5b53b;
+  --err: #f2736b;
+  --err-soft: #351b19;
+  --user-bubble: #2e2610;
   --composer-fade: transparent;
 }
 
@@ -543,14 +543,14 @@ a {
 }
 
 .theme-dot[data-theme-opt="midnight"] {
-  background: #0b0c0e;
+  background: #171613;
   border-color: var(--line-strong);
 }
 .theme-dot[data-theme-opt="ivory"] {
-  background: #f6f4ef;
+  background: #f7f4ed;
 }
 .theme-dot[data-theme-opt="aurum"] {
-  background: #e8a33d;
+  background: #e5b53b;
 }
 .theme-dot.active {
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--accent);
@@ -1823,30 +1823,4 @@ select.input {
   border-color: var(--err);
   background: var(--err-soft);
   color: var(--err);
-}
-
-/* ===== v3 «Риска» =====
-   Акцент — кобальт (hue 220), не фиолетовый. Без блюра/стекломорфизма.
-   Тёмная тема — тёплый графит, светлая — бумага. Переопределяет --accent-*
-   для каждой темы, не трогая остальную вёрстку. */
-:root[data-theme="midnight"] {
-  --accent: #2447C9;
-  --accent-hover: #1B3AA8;
-  --accent-2: #142E8C;
-  --accent-soft: #1C2744;
-  --accent-contrast: #F7F4ED;
-}
-:root[data-theme="ivory"] {
-  --accent: #2447C9;
-  --accent-hover: #1B3AA8;
-  --accent-2: #142E8C;
-  --accent-soft: #E3E9FA;
-  --accent-contrast: #FFFFFF;
-}
-:root[data-theme="aurum"] {
-  --accent: #2447C9;
-  --accent-hover: #1B3AA8;
-  --accent-2: #142E8C;
-  --accent-soft: #1C2744;
-  --accent-contrast: #F7F4ED;
 }
