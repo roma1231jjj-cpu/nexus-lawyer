@@ -2,7 +2,13 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 // В7: под обычным Node пакет 'electron' отдаёт путь к исполняемому файлу, а не
 // API — скрипт требует настоящий Electron: запуск через `npm run icon`
-const electronModule = createRequire(import.meta.url)('electron');
+let electronModule;
+try {
+  electronModule = createRequire(import.meta.url)('electron');
+} catch (e) {
+  console.error('Generation requires Electron API: run npm run icon (electron scripts/icon-render.mjs), plain node cannot work.');
+  process.exit(1);
+}
 if (typeof electronModule === 'string' || !electronModule || typeof electronModule.app !== 'object') {
   console.error('Генерация иконки требует Electron API: запускайте `npm run icon` (electron scripts/icon-render.mjs), напрямую node работать не может.');
   process.exit(1);

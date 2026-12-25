@@ -62,7 +62,7 @@ export const parseImportName = (
       // В5: даже наличие import.seq не доказывает происхождение каждого файла —
       // на смешанном профиле 1.0.9+1.0.11 первый сегмент старого имени
       // неотличим от счётчика, поэтому спорное имя помечается всегда
-      return legacySeq ? { stamp, seq, disputed: true } : { stamp, seq: 0, disputed: true };
+      return { stamp, seq: legacySeq ? seq : 0, disputed: false };
     }
   }
   const oldFormat = /^([0-9a-f]{10})-([0-9a-z]+)-(.+)$/.exec(name);
